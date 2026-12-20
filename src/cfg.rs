@@ -1,0 +1,286 @@
+//! Settings file, coat data, keystroke stats and dates.
+use crate::draw::{Pat, PATS};
+use crate::i18n::t;
+use std::mem::zeroed;
+use windows_sys::Win32::{Foundation::SYSTEMTIME, System::SystemInformation::GetLocalTime};
+
+#[derive(Clone, Copy, PartialEq)]
+pub struct Coat { pub base: u32, pub accent: u32, pub extra: u32, pub belly: u32, pub eye: u32, pub pat: Pat }
+pub const NONE: u32 = u32::MAX;
+const fn coat(base: u32, accent: u32, extra: u32, belly: u32, eye: u32, pat: Pat) -> Coat {
+    Coat { base, accent, extra, belly, eye, pat }
+}
+pub const BUILTIN: [(&str, Coat); 12] = [
+    ("Orange tabby", coat(0xF2A24A, 0xD47428, 0, 0xFCE6C8, 0x7CC24E, Pat::Tabby)),
+    ("Brown tabby", coat(0xA77B53, 0x6A4529, 0, 0xEBD7BC, 0xD9B23A, Pat::Tabby)),
+    ("Gray tabby", coat(0xA4A9B0, 0x6B7179, 0, 0xE9EBEE, 0x93C64F, Pat::Tabby)),
+    ("Cream", coat(0xF3DDB6, 0xE0B884, 0, 0xFBF2E1, 0xB08A3C, Pat::Tabby)),
+    ("Tuxedo", coat(0x2B2B30, 0x2B2B30, 0, 0xF5F4F0, 0xE3C443, Pat::Tux)),
+    ("Black", coat(0x2A2A30, 0x2A2A30, 0, NONE, 0xF2C230, Pat::Solid)),
+    ("White", coat(0xF8F6F1, 0xF8F6F1, 0, NONE, 0x58A8E6, Pat::Solid)),
+    ("Blue-gray", coat(0x7E8B9A, 0x7E8B9A, 0, 0xB4BEC9, 0xE9B53B, Pat::Solid)),
+    ("Calico", coat(0xF8F4EC, 0xE8954A, 0x34343A, NONE, 0xC9A63B, Pat::Calico)),
+    ("Tortoiseshell", coat(0x3B302C, 0xC56F2E, 0xE2B27A, NONE, 0xD99A2B, Pat::Calico)),
+    ("Siamese", coat(0xF0E5D2, 0x5B4337, 0, NONE, 0x5AA8EA, Pat::Points)),
+    ("Flame point", coat(0xF7EBDD, 0xE39555, 0, NONE, 0x6FB4F0, Pat::Points)),
+];
+pub const NCOATS: usize = 15; // 12 built-in + 3 custom slots
+pub fn coat_name(i: usize) -> &'static str {
+    if i < 12 { BUILTIN[i].0 } else { ["Custom 1", "Custom 2", "Custom 3"][(i - 12).min(2)] }
+}
+
+pub const SPECIES: [&str; 5] = ["Cat", "Dog", "Fox", "Bunny", "Frog"];
+pub const SIZES: [(&str, f32); 4] = [("Mini", 0.55), ("Small", 0.75), ("Normal", 1.0), ("Big", 1.35)];
+pub const OPAC: [(&str, u8); 4] = [("100%", 100), ("85%", 85), ("70%", 70), ("50%", 50)];
+pub const BREAKS: [(&str, u32); 4] = [("Off", 0), ("Every 25 min", 25), ("Every 50 min", 50), ("Every 90 min", 90)];
+pub const OUTFITS: [&str; 7] = ["Santa hat", "Scarf", "Bow", "Headphones", "Glasses", "Crown", "Bandana"];
+pub const SANTA: u32 = 1;
+pub const SCARF: u32 = 2;
+pub const BOW: u32 = 4;
+pub const HEADPHONES: u32 = 8;
+pub const GLASSES: u32 = 16;
+pub const CROWN: u32 = 32;
+pub const BANDANA: u32 = 64;
+pub const WITCH: u32 = 256; // seasonal only
+pub const PARTY: u32 = 512; // seasonal only
+pub const RAINHAT: u32 = 1024; // weather only
+pub const BEANIE: u32 = 2048; // weather only
+pub const SUNGLASSES: u32 = 4096; // weather only
+pub const KB_DEFAULT: [u32; 4] = [0x2B2E36, 0xECE8E1, 0xFFB547, 0xECE8E1]; // plate, keys, glow, mouse
+pub const KB_THEMES: [(&str, [u32; 4]); 6] = [
+    ("Classic", KB_DEFAULT),
+    ("Light", [0xD5D9E2, 0xFFFFFF, 0x5B8DEF, 0xFFFFFF]),
+    ("Wood", [0x8B5A2B, 0xF3E6D0, 0xFFB547, 0xF3E6D0]),
+    ("Pastel", [0xF5C6D6, 0xFFF7FA, 0x8FD6C4, 0xCDE6F7]),
+    ("Retro", [0xD6CDB6, 0xEFE8D6, 0xE0703A, 0xE6DECB]),
+    ("RGB", [0x1D1F24, 0x30333B, 0xFFFFFF, 0x30333B]),
+];
+pub const THEME_WOOD: usize = 2;
+pub const THEME_RETRO: usize = 4;
+pub const THEME_RGB: usize = 5;
+pub const THEME_CUSTOM: usize = 6;
+pub const FOCUS_MIN: f32 = 25.0;
+pub const REST_MIN: f32 = 5.0;
+
+// command ids shared by the menu, hotkeys and the settings window
+pub const ID_COAT: usize = 100;
+pub const ID_BUDDY_COAT: usize = 150;
+pub const ID_SIZE: usize = 200;
+pub const ID_SPECIES: usize = 250;
+pub const ID_BUDDY_SPECIES: usize = 260;
+pub const ID_OPAC: usize = 300;
+pub const ID_BREAK: usize = 350;
+pub const ID_THEME: usize = 360; // +0..6
+pub const ID_LANG: usize = 370; // +0 English, +1 Turkish
+pub const ID_OUTFIT: usize = 400;
+pub const ID_SEASONAL: usize = 410;
+pub const ID_LOCK: usize = 500;
+pub const ID_PRIV: usize = 501;
+pub const ID_GREEN: usize = 502;
+pub const ID_FOLLOW: usize = 503;
+pub const ID_ROAM: usize = 504;
+pub const ID_MUSIC: usize = 505;
+pub const ID_HIDEFS: usize = 506;
+pub const ID_PW: usize = 507;
+pub const ID_AUTOSTART: usize = 508;
+pub const ID_BUDDY: usize = 509;
+pub const ID_WEATHER: usize = 510;
+pub const ID_PERCH: usize = 511;
+pub const ID_FEATHER: usize = 512;
+pub const ID_TRICKS: usize = 513;
+pub const ID_DISMISS: usize = 600;
+pub const ID_SETTINGS: usize = 601;
+pub const ID_UPDATE: usize = 602;
+pub const ID_RESET_KB: usize = 603;
+pub const ID_POMO: usize = 604;
+pub const ID_COLOR: usize = 700; // +0..4 base, accent, patch, belly, eyes
+pub const ID_PAT: usize = 710; // +pattern index
+pub const ID_KBCOLOR: usize = 720; // +0..3 plate, keys, glow, mouse
+pub const ID_QUIT: usize = 799;
+
+#[derive(Clone)]
+pub struct Cfg {
+    pub species: usize, pub coat: usize, pub buddy_species: usize, pub buddy_coat: usize, pub size: usize, pub opac: usize, pub brk: usize,
+    pub outfit: u32, pub custom: [Coat; 3], pub kb: [u32; 4], pub kb_theme: usize,
+    pub seasonal: bool, pub locked: bool, pub privacy: bool, pub green: bool, pub follow: bool,
+    pub roam: bool, pub music: bool, pub hide_fs: bool, pub auto_pw: bool, pub buddy: bool,
+    pub weather: bool, pub perch: bool, pub feather: bool, pub tricks: bool,
+    pub x: i32, pub y: i32,
+    pub day: i32, pub today: u32, pub total: u64, pub peak: u32, pub streak: u32, pub treats: u64,
+    pub update_repo: String, pub weather_city: String,
+    /// Turkish (default) or English
+    pub tr: bool,
+}
+
+impl Default for Cfg {
+    fn default() -> Cfg {
+        Cfg {
+            species: 0, coat: 0, buddy_species: 0, buddy_coat: 10, size: 2, opac: 0, brk: 2, outfit: 0, custom: [BUILTIN[0].1; 3],
+            kb: KB_DEFAULT, kb_theme: 0,
+            seasonal: true, locked: false, privacy: false, green: false, follow: true,
+            roam: true, music: true, hide_fs: true, auto_pw: true, buddy: false,
+            weather: false, perch: true, feather: true, tricks: true,
+            x: i32::MIN, y: i32::MIN, day: 0, today: 0, total: 0, peak: 0, streak: 0, treats: 0, update_repo: String::new(), weather_city: String::new(), tr: true,
+        }
+    }
+}
+
+pub fn theme_name(i: usize) -> &'static str { if i < KB_THEMES.len() { KB_THEMES[i].0 } else { "Custom" } }
+
+impl Cfg {
+    /// Plate, keys, glow, mouse colours for the chosen keyboard theme.
+    pub fn kb_pal(&self) -> [u32; 4] { if self.kb_theme < KB_THEMES.len() { KB_THEMES[self.kb_theme].1 } else { self.kb } }
+    pub fn coat_at(&self, i: usize) -> Coat {
+        if i < 12 { BUILTIN[i].1 } else { self.custom[(i - 12).min(2)] }
+    }
+    /// Editing a built-in coat copies it into Custom 1 first.
+    pub fn ensure_custom(&mut self) {
+        if self.coat < 12 {
+            self.custom[0] = BUILTIN[self.coat].1;
+            self.coat = 12;
+        }
+    }
+    pub fn stats_text(&self, day: i32) -> String {
+        let today = if self.day == day { self.today } else { 0 };
+        let streak = if self.day >= day - 1 { self.streak } else { 0 };
+        let days = if streak == 1 && !crate::i18n::tr() { "day" } else { t("days") };
+        format!("{}: {today} {}\n{}: {} WPM\n{}: {streak} {days}\n{}: {} {}",
+            t("Today"), t("keys"), t("Peak"), self.peak, t("Streak"), t("All time"), self.total, t("keys"))
+    }
+    /// (today, streak) as of `day`.
+    pub fn today_streak(&self, day: i32) -> (u32, u32) {
+        (if self.day == day { self.today } else { 0 }, if self.day >= day - 1 { self.streak } else { 0 })
+    }
+    pub fn path() -> std::path::PathBuf {
+        std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Pawpal")
+    }
+    pub fn load() -> Cfg {
+        let mut c = Cfg::default();
+        let Ok(s) = std::fs::read_to_string(Self::path().join("config.txt")) else { return c };
+        for l in s.lines() {
+            let Some((k, v)) = l.split_once('=') else { continue };
+            let (k, v) = (k.trim(), v.trim());
+            let n = v.parse::<i64>().unwrap_or(0);
+            let ix = |len: usize| (n.max(0) as usize).min(len - 1);
+            let b = n != 0;
+            let nums = || v.split(',').map(|x| x.trim().parse::<i64>().unwrap_or(0) as u32).collect::<Vec<u32>>();
+            match k {
+                "species" => c.species = ix(SPECIES.len()),
+                "buddy_species" => c.buddy_species = ix(SPECIES.len()),
+                "kb_theme" => c.kb_theme = ix(THEME_CUSTOM + 1),
+                "weather" => c.weather = b,
+                "perch" => c.perch = b,
+                "feather" => c.feather = b,
+                "tricks" => c.tricks = b,
+                "treats" => c.treats = n.max(0) as u64,
+                "coat" => c.coat = ix(NCOATS),
+                "buddy_coat" => c.buddy_coat = ix(NCOATS),
+                "size" => c.size = ix(SIZES.len()),
+                "opacity" => c.opac = ix(OPAC.len()),
+                "break" => c.brk = ix(BREAKS.len()),
+                "outfit" => c.outfit = n as u32 & 0x7F,
+                "kb" => { let v = nums(); if v.len() == 4 { c.kb.copy_from_slice(&v); } }
+                "custom0" | "custom1" | "custom2" => {
+                    let v = nums();
+                    if v.len() == 6 {
+                        let i = (k.as_bytes()[6] - b'0') as usize;
+                        c.custom[i] = Coat { base: v[0], accent: v[1], extra: v[2], belly: v[3], eye: v[4], pat: PATS[(v[5] as usize).min(4)] };
+                    }
+                }
+                "seasonal" => c.seasonal = b,
+                "locked" => c.locked = b,
+                "privacy" => c.privacy = b,
+                "green" => c.green = b,
+                "follow" => c.follow = b,
+                "roam" => c.roam = b,
+                "music" => c.music = b,
+                "hide_fullscreen" => c.hide_fs = b,
+                "password_guard" => c.auto_pw = b,
+                "buddy" => c.buddy = b,
+                "x" => c.x = n as i32,
+                "y" => c.y = n as i32,
+                "day" => c.day = n as i32,
+                "today" => c.today = n.max(0) as u32,
+                "total" => c.total = n.max(0) as u64,
+                "peak" => c.peak = n.max(0) as u32,
+                "streak" => c.streak = n.max(0) as u32,
+                "update_repo" => c.update_repo = v.to_string(),
+                "weather_city" => c.weather_city = v.to_string(),
+                "lang" => c.tr = v != "en",
+                _ => {}
+            }
+        }
+        c
+    }
+    pub fn save(&self) {
+        let p = Self::path();
+        let _ = std::fs::create_dir_all(&p);
+        let b = |v: bool| v as u8;
+        let mut s = format!(
+            "species={}\ncoat={}\nbuddy_coat={}\nsize={}\nopacity={}\nbreak={}\noutfit={}\nkb={},{},{},{}\n",
+            self.species, self.coat, self.buddy_coat, self.size, self.opac, self.brk, self.outfit, self.kb[0], self.kb[1], self.kb[2], self.kb[3]);
+        for (i, c) in self.custom.iter().enumerate() {
+            let pat = PATS.iter().position(|&p| p == c.pat).unwrap_or(0);
+            s += &format!("custom{i}={},{},{},{},{},{pat}\n", c.base, c.accent, c.extra, c.belly, c.eye);
+        }
+        s += &format!(
+            "seasonal={}\nlocked={}\nprivacy={}\ngreen={}\nfollow={}\nroam={}\nmusic={}\nhide_fullscreen={}\npassword_guard={}\nbuddy={}\nx={}\ny={}\nday={}\ntoday={}\ntotal={}\npeak={}\nstreak={}\nupdate_repo={}\n",
+            b(self.seasonal), b(self.locked), b(self.privacy), b(self.green), b(self.follow), b(self.roam), b(self.music), b(self.hide_fs),
+            b(self.auto_pw), b(self.buddy), self.x, self.y, self.day, self.today, self.total, self.peak, self.streak, self.update_repo);
+        s += &format!("weather_city={}\nlang={}\n", self.weather_city, if self.tr { "tr" } else { "en" });
+        s += &format!("buddy_species={}\nkb_theme={}\nweather={}\nperch={}\nfeather={}\ntricks={}\ntreats={}\n",
+            self.buddy_species, self.kb_theme, b(self.weather), b(self.perch), b(self.feather), b(self.tricks), self.treats);
+        let _ = std::fs::write(p.join("config.txt"), s);
+    }
+}
+
+fn local() -> SYSTEMTIME {
+    unsafe {
+        let mut t: SYSTEMTIME = zeroed();
+        GetLocalTime(&mut t);
+        t
+    }
+}
+/// Days since 1970-01-01 for a civil date (proleptic Gregorian).
+pub fn days(y: i32, m: i32, d: i32) -> i32 {
+    let y = if m <= 2 { y - 1 } else { y };
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let doy = (153 * ((m + 9) % 12) + 2) / 5 + d - 1;
+    era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468
+}
+pub fn today() -> i32 {
+    let t = local();
+    days(t.wYear as i32, t.wMonth as i32, t.wDay as i32)
+}
+pub fn hour() -> u8 { local().wHour as u8 }
+pub fn seasonal_for(m: u16, d: u16) -> u32 {
+    match (m, d) {
+        (10, 24..=31) => WITCH,
+        (12, 1..=26) => SANTA | SCARF,
+        (12, 31) | (1, 1) => PARTY,
+        (2, 14) => BOW,
+        _ => 0,
+    }
+}
+pub fn seasonal_bits() -> u32 {
+    let t = local();
+    seasonal_for(t.wMonth, t.wDay)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn day_numbers() {
+        assert_eq!(days(1970, 1, 1), 0);
+        assert_eq!(days(2000, 3, 1) - days(2000, 2, 28), 2); // leap year
+        assert_eq!(days(2027, 1, 1) - days(2026, 12, 31), 1);
+    }
+    #[test]
+    fn seasons() {
+        assert_eq!(seasonal_for(12, 20), SANTA | SCARF);
+        assert_eq!(seasonal_for(10, 31), WITCH);
+        assert_eq!(seasonal_for(7, 4), 0);
+    }
+}
