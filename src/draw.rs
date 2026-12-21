@@ -15,12 +15,35 @@ pub const DOG: usize = 1;
 pub const FOX: usize = 2;
 pub const BUNNY: usize = 3;
 pub const FROG: usize = 4;
+pub const HAMSTER: usize = 5;
+pub const PANDA: usize = 6;
+pub const PENGUIN: usize = 7;
+pub const REDPANDA: usize = 8;
+pub const FOLD: usize = 9;
+pub const RAGDOLL: usize = 10;
+pub const AXOLOTL: usize = 11;
+pub const SIAMESE: usize = 12;
 const FROG_COAT: Coat = Coat { base: 0x86C873, accent: 0x5A9E4B, extra: 0, belly: 0xE8F3CF, eye: 0xF2D14B, pat: Pat::Solid };
+/// Animals that always wear their own colours.
+const FIXED: [(usize, Coat); 8] = [
+    (FROG, FROG_COAT),
+    (HAMSTER, Coat { base: 0xE9B57E, accent: 0xC98B52, extra: 0, belly: 0xFFF6EA, eye: 0x2A2020, pat: Pat::Solid }),
+    (PANDA, Coat { base: 0xFAF8F4, accent: 0x2E2C30, extra: 0, belly: NONE, eye: 0x4A3A30, pat: Pat::Solid }),
+    (PENGUIN, Coat { base: 0x34405A, accent: 0xF2A03D, extra: 0, belly: 0xFBFBF8, eye: 0x2A2020, pat: Pat::Solid }),
+    (REDPANDA, Coat { base: 0xC9622F, accent: 0x3B2520, extra: 0xFFF4E8, belly: 0x3B2520, eye: 0x3A2A22, pat: Pat::Solid }),
+    (RAGDOLL, Coat { base: 0xF5EEE3, accent: 0x7A6152, extra: 0, belly: 0xFFFFFF, eye: 0x5DA9E9, pat: Pat::Points }),
+    (AXOLOTL, Coat { base: 0xF6B3C6, accent: 0xE45C82, extra: 0, belly: 0xFCE0E8, eye: 0x2A2020, pat: Pat::Solid }),
+    (SIAMESE, Coat { base: 0xF2E4CC, accent: 0x4A362C, extra: 0, belly: NONE, eye: 0x63B0F0, pat: Pat::Points }),
+];
+/// Cats of any breed share ears, whiskers and markings.
+fn catlike(sp: usize) -> bool { matches!(sp, CAT | FOLD | RAGDOLL | SIAMESE) }
 const INK: u32 = 0x2A2020;
 const PINK: u32 = 0xF2A0AC;
 
-/// Frogs are always green; other animals use the chosen coat.
-pub fn coat_for(cfg: &Cfg, sp: usize, i: usize) -> Coat { if sp == FROG { FROG_COAT } else { cfg.coat_at(i) } }
+/// Fixed-colour animals (frog, panda, siamese...) ignore the chosen coat.
+pub fn coat_for(cfg: &Cfg, sp: usize, i: usize) -> Coat { FIXED.iter().find(|f| f.0 == sp).map_or_else(|| cfg.coat_at(i), |f| f.1) }
+/// Whether this animal wears the chosen coat.
+pub fn own_coat(sp: usize) -> bool { !FIXED.iter().any(|f| f.0 == sp) }
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Eyes { Open, Closed, Happy }
@@ -29,10 +52,12 @@ pub enum Mouth { Smile, Frown, Open, Tongue }
 pub struct Face {
     pub eyes: Eyes, pub look: (f32, f32), pub dil: f32, pub blush: u8, pub ear: (f32, f32), pub mouth: Mouth, pub lid: f32,
     pub wink: bool, pub shock: bool,
+    /// grumpy brows
+    pub brow: bool,
 }
 impl Face {
     pub fn calm() -> Face {
-        Face { eyes: Eyes::Open, look: (0.0, 0.0), dil: 0.3, blush: 60, ear: (0.0, 0.0), mouth: Mouth::Smile, lid: 0.0, wink: false, shock: false }
+        Face { eyes: Eyes::Open, look: (0.0, 0.0), dil: 0.3, blush: 60, ear: (0.0, 0.0), mouth: Mouth::Smile, lid: 0.0, wink: false, shock: false, brow: false }
     }
 }
 
@@ -134,6 +159,14 @@ fn lerp(a: (f32, f32), b: (f32, f32), f: f32) -> (f32, f32) { (a.0 + (b.0 - a.0)
 fn rot(t: Transform, deg: f32, x: f32, y: f32) -> Transform { t.pre_concat(Transform::from_rotate_at(deg, x, y)) }
 fn outline(c: &Coat) -> u32 { mix(c.base, 0x24160F, 0.6) }
 fn paw_color(c: &Coat) -> u32 { match c.pat { Pat::Points => c.accent, Pat::Tux => c.belly, _ => c.base } }
+/// Leg and paw colours.
+fn limbs(c: &Coat, sp: usize) -> (u32, u32) {
+    match sp {
+        PANDA | REDPANDA => (c.accent, c.accent),
+        RAGDOLL => (c.base, 0xFFFFFF), // white mitts
+        _ => (c.base, paw_color(c)),
+    }
+}
 fn tail_color(c: &Coat) -> u32 { if c.pat == Pat::Points { c.accent } else { c.base } }
 fn fade(ph: f32) -> u8 { ((ph * PI).sin() * 255.0) as u8 }
 
@@ -183,17 +216,54 @@ fn inner_ear(a: (f32, f32), tip: (f32, f32), b: (f32, f32), k: f32) -> PathBuild
 }
 /// Ear corners (inner base, tip, outer base) for cats and foxes; `x` mirrors per side.
 fn ear_pts(sp: usize, x: impl Fn(f32) -> f32) -> [(f32, f32); 3] {
-    if sp == FOX { [(x(10.0), 58.0), (x(50.0), 8.0), (x(62.0), 86.0)] } else { [(x(12.0), 58.0), (x(45.0), 21.0), (x(59.0), 84.0)] }
+    match sp {
+        FOX => [(x(10.0), 58.0), (x(50.0), 8.0), (x(62.0), 86.0)],
+        SIAMESE => [(x(11.0), 58.0), (x(49.0), 12.0), (x(60.0), 86.0)], // big ears
+        REDPANDA => [(x(14.0), 60.0), (x(44.0), 22.0), (x(60.0), 80.0)],
+        _ => [(x(12.0), 58.0), (x(45.0), 21.0), (x(59.0), 84.0)],
+    }
+}
+/// Long ear with a rounded tip, narrow at the base (bunny).
+fn lobe(cx: f32, by: f32, ty: f32, w: f32) -> PathBuilder {
+    let mid = by - (by - ty) * 0.45;
+    let mut p = PathBuilder::new();
+    p.move_to(cx - w * 0.55, by);
+    p.cubic_to(cx - w * 1.2, mid, cx - w * 0.95, ty, cx, ty);
+    p.cubic_to(cx + w * 0.95, ty, cx + w * 1.2, mid, cx + w * 0.55, by);
+    p.close();
+    p
+}
+/// Floppy ear hanging from the top of the head, widest at the bottom (dog).
+fn drop_ear(cx: f32, top: f32, bot: f32, w: f32) -> PathBuilder {
+    let mid = top + (bot - top) * 0.4;
+    let mut p = PathBuilder::new();
+    p.move_to(cx - w * 0.45, top);
+    p.cubic_to(cx - w * 1.25, mid, cx - w * 1.05, bot, cx, bot);
+    p.cubic_to(cx + w * 1.05, bot, cx + w * 1.25, mid, cx + w * 0.45, top);
+    p.close();
+    p
+}
+/// Left-right symmetric head from its right half: top, two curves to the widest point, two to the chin.
+fn mirrored(top: f32, a: (f32, f32), b: (f32, f32), side: (f32, f32), c: (f32, f32), d: (f32, f32), bottom: f32) -> PathBuilder {
+    let mut p = PathBuilder::new();
+    p.move_to(125.0, top);
+    p.cubic_to(125.0 + a.0, a.1, 125.0 + b.0, b.1, 125.0 + side.0, side.1);
+    p.cubic_to(125.0 + c.0, c.1, 125.0 + d.0, d.1, 125.0, bottom);
+    p.cubic_to(125.0 - d.0, d.1, 125.0 - c.0, c.1, 125.0 - side.0, side.1);
+    p.cubic_to(125.0 - b.0, b.1, 125.0 - a.0, a.1, 125.0, top);
+    p.close();
+    p
 }
 fn head_path(sp: usize) -> PathBuilder {
     let mut p = PathBuilder::new();
-    if sp == FROG {
-        p.move_to(125.0, 64.0);
-        p.cubic_to(170.0, 64.0, 192.0, 82.0, 192.0, 102.0);
-        p.cubic_to(192.0, 126.0, 162.0, 138.0, 125.0, 138.0);
-        p.cubic_to(88.0, 138.0, 58.0, 126.0, 58.0, 102.0);
-        p.cubic_to(58.0, 82.0, 80.0, 64.0, 125.0, 64.0);
-    } else {
+    match sp {
+        FROG => return mirrored(64.0, (45.0, 64.0), (67.0, 82.0), (67.0, 102.0), (67.0, 126.0), (37.0, 138.0), 138.0),
+        AXOLOTL => return mirrored(58.0, (48.0, 58.0), (72.0, 78.0), (72.0, 100.0), (72.0, 128.0), (40.0, 140.0), 140.0),
+        HAMSTER => return mirrored(50.0, (38.0, 50.0), (64.0, 70.0), (66.0, 100.0), (68.0, 128.0), (38.0, 142.0), 142.0),
+        PENGUIN => return mirrored(44.0, (40.0, 44.0), (58.0, 66.0), (58.0, 96.0), (58.0, 124.0), (34.0, 138.0), 138.0),
+        _ => {}
+    }
+    {
         // soft rounded head, widest at the cheeks
         p.move_to(125.0, 46.0);
         p.cubic_to(163.0, 46.0, 185.0, 67.0, 186.0, 95.0);
@@ -214,27 +284,38 @@ fn head_parts(t: Transform, c: &Coat, sp: usize, f: &Face) -> Vec<Part> {
         let et = ear_t(t, s, [f.ear.0, f.ear.1][i]);
         let x = |d: f32| 125.0 + s * d;
         match sp {
-            CAT | FOX => {
+            CAT | FOX | RAGDOLL | SIAMESE | REDPANDA => {
                 let [a, tp, b] = ear_pts(sp, x);
-                v.extend(part(ear(a, tp, b), et, earc));
+                v.extend(part(ear(a, tp, b), et, if sp == REDPANDA { c.base } else { earc }));
             }
-            BUNNY => v.extend(part(oval(x(21.0), 32.0, 11.5, 30.0), rot(et, s * 8.0, x(21.0), 60.0), earc)),
+            FOLD => v.extend(part(ear((x(14.0), 58.0), (x(56.0), 66.0), (x(40.0), 38.0)), et, earc)), // folded: the tip points down and out
+            BUNNY => v.extend(part(lobe(x(22.0), 70.0, 4.0, 13.0), rot(et, s * 10.0, x(22.0), 62.0), earc)),
+            HAMSTER => v.extend(part(oval(x(46.0), 56.0, 14.0, 13.0), et, c.base)),
+            PANDA => v.extend(part(oval(x(47.0), 56.0, 17.0, 16.0), et, c.accent)),
+            AXOLOTL => {
+                // three gill stalks a side, swaying with the ears
+                for (a, b) in [((60.0, 86.0), (94.0, 56.0)), ((68.0, 100.0), (104.0, 92.0)), ((64.0, 114.0), (98.0, 128.0))] {
+                    v.extend(line_part(qd((x(a.0), a.1), (x((a.0 + b.0) / 2.0 + 4.0), (a.1 + b.1) / 2.0 - 6.0), (x(b.0), b.1)), 9.0, et, c.accent));
+                    v.extend(part(oval(x(b.0), b.1, 7.0, 7.0), et, c.accent));
+                }
+            }
             FROG => v.extend(part(oval(x(22.0), 68.0, 21.0, 19.0), t, c.base)),
             _ => {}
         }
     }
     v.extend(part(head_path(sp), t, c.base));
-    if sp == FOX {
+    if matches!(sp, FOX | RAGDOLL | REDPANDA) {
         for s in [-1.0f32, 1.0] {
             let x = |d: f32| 125.0 + s * d;
             v.extend(part(poly(&[(x(58.0), 100.0), (x(72.0), 128.0), (x(48.0), 124.0)], true), t, c.base)); // cheek tufts
+            if sp == RAGDOLL { v.extend(part(poly(&[(x(50.0), 116.0), (x(64.0), 140.0), (x(36.0), 134.0)], true), t, c.base)); }
         }
     }
     if sp == DOG {
         let ec = if c.pat == Pat::Solid { mix(c.base, 0x000000, 0.22) } else { c.accent };
         for (i, s) in [-1.0f32, 1.0].into_iter().enumerate() {
             let r = [f.ear.0, f.ear.1][i];
-            v.extend(part(oval(125.0 + s * 56.0, 88.0, 15.0, 31.0), rot(t, s * (16.0 + r * 0.5), 125.0 + s * 50.0, 60.0), ec));
+            v.extend(part(drop_ear(125.0 + s * 56.0, 56.0, 122.0, 16.0), rot(t, s * (14.0 + r * 0.5), 125.0 + s * 50.0, 60.0), ec));
         }
     }
     v
@@ -242,27 +323,34 @@ fn head_parts(t: Transform, c: &Coat, sp: usize, f: &Face) -> Vec<Part> {
 
 /// Markings, eyes, nose, mouth, whiskers and hats, drawn over the head silhouette.
 fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfit: u32, m: Option<&Mask>) {
-    let ink = if lum(c.base) < 0.35 { 0xEDE6DC } else { INK };
+    let ink = if lum(c.base) < 0.35 && sp != PENGUIN { 0xEDE6DC } else { INK };
     // inner ears
     for (i, s) in [-1.0f32, 1.0].into_iter().enumerate() {
         let et = ear_t(t, s, [f.ear.0, f.ear.1][i]);
         let x = |d: f32| 125.0 + s * d;
         match sp {
-            CAT => {
+            CAT | RAGDOLL | SIAMESE => {
                 let [a, tp, b] = ear_pts(sp, x);
                 fill(pm, et, inner_ear(a, tp, b, 0.56), PINK, 190);
             }
+            REDPANDA => {
+                let [a, tp, b] = ear_pts(sp, x);
+                fill(pm, et, inner_ear(a, tp, b, 0.7), c.extra, 255);
+                fill(pm, et, inner_ear(a, tp, b, 0.42), c.accent, 255);
+            }
+            FOLD => strk(pm, et, qd((x(18.0), 55.0), (x(34.0), 44.0), (x(44.0), 50.0)), 2.2, outline(c), 120), // the fold
+            HAMSTER => fill(pm, et, oval(x(46.0), 57.0, 8.0, 7.5), PINK, 200),
             FOX => {
                 let [a, tp, b] = ear_pts(sp, x);
                 fill(pm, et, inner_ear(a, tp, b, 0.56), 0xFFF3E6, 255);
                 fill_m(pm, et, oval(tp.0, tp.1 + 2.0, 11.0, 11.0), INK, 255, m); // dark tips
             }
-            BUNNY => fill(pm, rot(et, s * 8.0, x(21.0), 60.0), oval(x(21.0), 35.0, 5.5, 22.0), PINK, 200),
+            BUNNY => fill(pm, rot(et, s * 10.0, x(22.0), 62.0), lobe(x(22.0), 62.0, 14.0, 6.5), PINK, 200),
             _ => {}
         }
     }
     // markings, clipped to the silhouette
-    let patterned = matches!(sp, CAT | DOG | BUNNY);
+    let patterned = catlike(sp) || matches!(sp, DOG | BUNNY);
     if patterned {
         match c.pat {
             Pat::Tabby => {
@@ -296,19 +384,43 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
         fill_m(pm, t, oval(125.0, 124.0, 16.0, 12.0), 0xFFF6EE, 255, m);
     }
     if sp == FROG { fill_m(pm, t, oval(125.0, 124.0, 40.0, 16.0), c.belly, 255, m); }
+    match sp {
+        PANDA => for s in [-1.0f32, 1.0] {
+            fill_m(pm, rot(t, -s * 28.0, 125.0 + s * 22.0, 99.0), oval(125.0 + s * 22.0, 99.0, 14.0, 18.0), c.accent, 255, m);
+        },
+        PENGUIN => {
+            for x in [106.0, 144.0] { fill_m(pm, t, oval(x, 98.0, 25.0, 30.0), c.belly, 255, m); }
+            fill_m(pm, t, oval(125.0, 120.0, 34.0, 18.0), c.belly, 255, m);
+        }
+        REDPANDA => {
+            fill_m(pm, t, oval(125.0, 120.0, 24.0, 17.0), c.extra, 255, m);
+            for s in [-1.0f32, 1.0] {
+                let x = |d: f32| 125.0 + s * d;
+                fill_m(pm, t, oval(x(46.0), 112.0, 14.0, 12.0), c.extra, 255, m);
+                fill_m(pm, t, oval(x(24.0), 78.0, 7.0, 5.0), c.extra, 255, m);
+                strk_m(pm, t, qd((x(23.0), 106.0), (x(27.0), 118.0), (x(22.0), 132.0)), 5.0, mix(c.base, c.accent, 0.6), 255, m);
+            }
+        }
+        HAMSTER => {
+            for s in [-1.0f32, 1.0] { fill_m(pm, t, oval(125.0 + s * 40.0, 118.0, 17.0, 15.0), c.belly, 255, m); }
+            fill_m(pm, t, oval(125.0, 121.0, 22.0, 16.0), c.belly, 255, m);
+        }
+        _ => {}
+    }
 
     // eyes
-    let ey = if sp == FROG { 68.0 } else { 96.0 };
+    let ey = match sp { FROG => 68.0, AXOLOTL => 100.0, PENGUIN => 94.0, _ => 96.0 };
+    let er = if matches!(sp, HAMSTER | PENGUIN | AXOLOTL) { 0.72 } else { 1.0 }; // beady eyes
     let exs = [103.0f32, 147.0];
     let lidc = if c.pat == Pat::Points && sp != FROG { mix(c.base, c.accent, 0.8) } else { c.base };
     for (i, ex) in exs.into_iter().enumerate() {
         let kind = if f.wink && i == 1 { Eyes::Happy } else { f.eyes };
         match kind {
             Eyes::Open => {
-                fill(pm, t, oval(ex, ey, 8.6, 9.6), c.eye, 255);
-                strk(pm, t, oval(ex, ey, 8.6, 9.6), 1.4, mix(c.eye, INK, 0.55), 170);
+                fill(pm, t, oval(ex, ey, 8.6 * er, 9.6 * er), c.eye, 255);
+                strk(pm, t, oval(ex, ey, 8.6 * er, 9.6 * er), 1.4, mix(c.eye, INK, 0.55), 170);
                 let (pw, ph) = if f.shock { (2.0, 3.2) } else { (2.2 + f.dil * 3.4, 6.8) };
-                fill(pm, t, oval(ex + f.look.0, ey + f.look.1, pw, ph), 0x1A1618, 255);
+                fill(pm, t, oval(ex + f.look.0 * er, ey + f.look.1 * er, pw * er, ph * er), 0x1A1618, 255);
                 fill(pm, t, oval(ex + f.look.0 - 2.6, ey - 3.6 + f.look.1, 2.3, 2.5), 0xFFFFFF, 240);
                 fill(pm, t, oval(ex + f.look.0 + 2.4, ey + 2.8 + f.look.1, 1.1, 1.1), 0xFFFFFF, 190);
                 if f.lid > 0.0 {
@@ -320,6 +432,10 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
             Eyes::Closed => strk(pm, t, qd((ex - 8.0, ey), (ex, ey + 5.5), (ex + 8.0, ey)), 2.2, ink, 255),
             Eyes::Happy => strk(pm, t, qd((ex - 8.0, ey + 3.5), (ex, ey - 5.5), (ex + 8.0, ey + 3.5)), 2.4, ink, 255),
         }
+        if f.brow {
+            let s = if ex < 125.0 { 1.0 } else { -1.0 };
+            strk(pm, t, poly(&[(ex - s * 9.0, ey - 16.0), (ex + s * 7.0, ey - 11.0)], false), 2.6, ink, 230);
+        }
     }
     // nose and mouth
     let nose = |pm: &mut Pixmap, col: u32| {
@@ -327,15 +443,24 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
         strk(pm, t, poly(&[(120.5, 106.0), (129.5, 106.0), (125.0, 111.0)], true), 2.0, col, 255); // rounds the corners
     };
     match sp {
-        CAT | BUNNY => nose(pm, 0xE88595),
-        FOX => nose(pm, INK),
-        DOG => {
+        CAT | BUNNY | FOLD | RAGDOLL | HAMSTER => nose(pm, 0xE88595),
+        SIAMESE => nose(pm, 0x6A4A44),
+        FOX | REDPANDA => nose(pm, INK),
+        PENGUIN => {
+            let beak = [(114.0, 108.0), (136.0, 108.0), (125.0, 121.0)];
+            fill(pm, t, poly(&beak, true), c.accent, 255);
+            strk(pm, t, poly(&beak, true), 3.0, c.accent, 255);
+            strk(pm, t, poly(&[(117.0, 111.0), (133.0, 111.0)], false), 1.2, mix(c.accent, INK, 0.4), 200);
+        }
+        DOG | PANDA => {
             fill(pm, t, oval(125.0, 107.0, 7.5, 5.5), INK, 255);
             fill(pm, t, oval(123.0, 105.5, 2.2, 1.4), 0xFFFFFF, 150);
         }
         _ => {}
     }
-    if sp == FROG {
+    if sp == PENGUIN {
+        if f.mouth == Mouth::Open { fill(pm, t, oval(125.0, 125.0, 5.0, 4.0), 0x5A2A2A, 255); }
+    } else if matches!(sp, FROG | AXOLOTL) {
         match f.mouth {
             Mouth::Open => fill(pm, t, oval(125.0, 118.0, 10.0, 7.0), 0x5A2A2A, 255),
             Mouth::Frown => strk(pm, t, qd((106.0, 122.0), (125.0, 110.0), (144.0, 122.0)), 2.0, INK, 230),
@@ -358,14 +483,14 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
             fill(pm, t, rr(122.0, 113.0, 6.0, 5.5, 1.5), 0xFFFFFF, 255);
         }
     }
-    if matches!(sp, CAT | FOX | BUNNY) {
+    if catlike(sp) || matches!(sp, FOX | BUNNY | HAMSTER | REDPANDA) {
         for s in [-1.0f32, 1.0] {
             let x = |v: f32| 125.0 + s * v;
             strk(pm, t, poly(&[(x(30.0), 110.0), (x(62.0), 105.0)], false), 1.0, ink, 110);
             strk(pm, t, poly(&[(x(30.0), 114.0), (x(63.0), 116.0)], false), 1.0, ink, 110);
         }
     }
-    let (bx, by) = if sp == FROG { (44.0, 104.0) } else { (35.0, 116.0) };
+    let (bx, by) = match sp { FROG => (44.0, 104.0), AXOLOTL => (46.0, 116.0), _ => (35.0, 116.0) };
     for s in [-1.0f32, 1.0] { fill(pm, t, oval(125.0 + s * bx, by, 7.5, 4.2), 0xF48FA0, f.blush); }
     draw_hats(pm, t, outfit, exs, ey);
 }
@@ -433,15 +558,22 @@ fn draw_hats(pm: &mut Pixmap, t: Transform, o: u32, exs: [f32; 2], ey: f32) {
 fn tail_part(t: Transform, c: &Coat, sp: usize, sw: f32) -> Option<Part> {
     let tc = tail_color(c);
     match sp {
-        CAT => line_part(qd((160.0, 186.0), (222.0 + sw, 176.0), (206.0 + sw * 1.6, 118.0)), 13.0, t, tc),
+        CAT | FOLD | SIAMESE | RAGDOLL => line_part(qd((160.0, 186.0), (222.0 + sw, 176.0), (206.0 + sw * 1.6, 118.0)), if sp == RAGDOLL { 21.0 } else { 13.0 }, t, tc),
         DOG => line_part(qd((160.0, 184.0), (200.0 + sw * 2.0, 178.0), (200.0 + sw * 2.6, 136.0)), 12.0, t, tc),
-        FOX => line_part(qd((156.0, 188.0), (228.0 + sw, 176.0), (212.0 + sw * 1.6, 110.0)), 24.0, t, tc),
+        FOX | REDPANDA => {
+            let (p0, c1, p1) = fox_tail(sw);
+            line_part(qd(p0, c1, p1), if sp == FOX { 24.0 } else { 21.0 }, t, tc)
+        }
         BUNNY => part(oval(178.0, 186.0, 13.0, 12.0), t, 0xFAF7F2),
+        PANDA => part(oval(176.0, 192.0, 10.0, 9.0), t, c.base),
+        AXOLOTL => line_part(qd((160.0, 192.0), (214.0 + sw, 198.0), (228.0 + sw * 1.4, 160.0)), 15.0, t, c.base),
         _ => None,
     }
 }
+/// The bushy tail curve (fox, red panda): start, control, tip.
+fn fox_tail(sw: f32) -> ((f32, f32), (f32, f32), (f32, f32)) { ((156.0, 188.0), (228.0 + sw, 176.0), (212.0 + sw * 1.6, 110.0)) }
 fn body_path(sp: usize) -> PathBuilder {
-    let (top, side) = if sp == FROG { (22.0, 66.0) } else { (27.0, 59.0) };
+    let (top, side) = match sp { FROG | AXOLOTL => (22.0, 66.0), HAMSTER => (24.0, 66.0), PENGUIN => (24.0, 62.0), _ => (27.0, 59.0) };
     let mut p = PathBuilder::new();
     p.move_to(125.0 - top, 118.0);
     p.cubic_to(125.0 - side + 6.0, 134.0, 125.0 - side, 160.0, 125.0 - side, 204.0);
@@ -452,7 +584,8 @@ fn body_path(sp: usize) -> PathBuilder {
 }
 /// Body markings, clipped to the silhouette.
 fn body_marks(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, m: Option<&Mask>) {
-    if matches!(sp, CAT | DOG | BUNNY) {
+    if sp == PANDA { fill_m(pm, t, oval(125.0, 150.0, 70.0, 12.0), c.accent, 255, m); } // shoulder band, below the chin
+    if catlike(sp) || matches!(sp, DOG | BUNNY) {
         match c.pat {
             Pat::Tabby => for s in [-1.0f32, 1.0] {
                 for dy in [0.0, 16.0, 32.0] {
@@ -467,7 +600,8 @@ fn body_marks(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, m: Option<&Mas
         }
     }
     let belly = match sp { FOX => 0xFFF6EE, FROG => c.belly, _ => c.belly };
-    if belly != NONE { fill_m(pm, t, oval(125.0, 172.0, 30.0, 40.0), belly, 255, m); }
+    let (bw, bh) = if matches!(sp, PENGUIN | HAMSTER) { (40.0, 46.0) } else { (30.0, 40.0) };
+    if belly != NONE { fill_m(pm, t, oval(125.0, 172.0, bw, bh), belly, 255, m); }
     if sp == FOX {
         // white tail tip
         fill_m(pm, t, oval(212.0, 108.0, 16.0, 18.0), 0xFFF6EE, 255, m);
@@ -562,12 +696,15 @@ fn face_now(s: &St, n: f32, sc: f32) -> (Face, f32, f32) {
     let dizzy = n - s.shake_at < 0.9;
     let dance = s.dancing(n);
     let eating = s.treat.is_some_and(|(t0, _)| (2.0..3.0).contains(&(n - t0)));
+    let purr = s.purring(n);
+    let chin = n - s.chin_burst < 1.2;
+    let grumpy = s.mood < -0.4 && !purr && !chin && s.pat.is_none();
     let blink = n >= s.blink_at && n < s.blink_at + 0.14;
     let eyes = if (mode == 2 && tr == 0) || s.pw || yawn || dizzy || react == FACEPALM || tr == GROOM {
         Eyes::Closed
     } else if surprised {
         Eyes::Open
-    } else if s.pat.is_some() || dance || react == NOD || eating {
+    } else if s.pat.is_some() || dance || react == NOD || eating || purr || chin {
         Eyes::Happy
     } else if blink {
         Eyes::Closed
@@ -582,13 +719,15 @@ fn face_now(s: &St, n: f32, sc: f32) -> (Face, f32, f32) {
     let twr = if tw < 0.3 { (tw / 0.3 * PI).sin() * 16.0 } else { 0.0 };
     let wpm = s.wpm(n);
     let both = if surprised || n - s.alert < 1.5 { 10.0 } else if wpm > 60.0 { -7.0 } else if dance { (n * 7.5).sin() * 5.0 } else { 0.0 };
+    let both = if grumpy { both - 12.0 } else { both };
     let ear = (both + if s.twitch.1 < 0.0 { twr } else { 0.0 }, both + if s.twitch.1 > 0.0 { twr } else { 0.0 });
     let mouth = if (yawn && (wake > 0.2 || n - s.yawn_at > 0.2)) || surprised || eating { Mouth::Open }
-        else if s.frown(n) { Mouth::Frown }
+        else if s.frown(n) || grumpy { Mouth::Frown }
+        else if chin { Mouth::Tongue }
         else if tr == GROOM || (sp == DOG && (s.pat.is_some() || dance || n < s.active_until)) { Mouth::Tongue }
         else { Mouth::Smile };
     let lid = if surprised { 0.0 } else if mode == 1 && tr == 0 { 0.6 } else if s.night() { 0.45 } else if wpm > 60.0 { 0.35 } else { 0.0 };
-    let blush = if s.pat.is_some() || react == WINK { 150 } else { 60 };
+    let blush = if s.pat.is_some() || react == WINK || purr || chin { 150 } else if s.mood > 0.5 { 110 } else { 60 };
     // head motion: nod, pat tilt, shake after a throw, turn toward the tail
     let mut ang = 0.0;
     let mut hy = if mode == 2 { 5.0 } else { 0.0 };
@@ -597,9 +736,11 @@ fn face_now(s: &St, n: f32, sc: f32) -> (Face, f32, f32) {
     if dizzy { ang += (n * 40.0).sin() * 9.0 * (1.0 - (n - s.shake_at) / 0.9); }
     if tr == TAIL { ang += 9.0; }
     if eating { hy += 6.0; }
+    if purr { ang += (n * 52.0).sin() * 0.6; } // purring makes the head buzz a little
+    if chin { ang -= 7.0; hy -= 3.0; }
     if dance { ang += (n * 3.75).sin() * 2.0; hy -= (n * 7.5).sin().abs() * 3.0 * s.music.min(0.5) * 2.0; }
     if n - s.alert < 1.5 { hy -= 4.0; }
-    (Face { eyes, look, dil, blush, ear, mouth, lid, wink: react == WINK, shock: surprised }, ang, hy)
+    (Face { eyes, look, dil, blush, ear, mouth, lid, wink: react == WINK, shock: surprised, brow: grumpy }, ang, hy)
 }
 
 // ---------- the desk scene ----------
@@ -639,6 +780,19 @@ pub fn draw_desk(s: &St, pm: &mut Pixmap, sc: f32, kb: &(Pixmap, i32, i32)) {
         let m = silhouette(pm, &parts, ol);
         body_marks(pm, bt, &c, sp, m.as_ref());
         if sp == FOX { fill_m(pm, bt, oval(212.0 + sw * 1.6, 112.0, 14.0, 16.0), 0xFFF6EE, 255, m.as_ref()); }
+        if sp == REDPANDA {
+            // rings across the tail: points and normals along its curve
+            let (p0, c1, p1) = fox_tail(sw);
+            for k in [0.42f32, 0.62, 0.82] {
+                let q = |a: f32, c: f32, e: f32| (1.0 - k).powi(2) * a + 2.0 * k * (1.0 - k) * c + k * k * e;
+                let d = |a: f32, c: f32, e: f32| 2.0 * (1.0 - k) * (c - a) + 2.0 * k * (e - c);
+                let (x, y) = (q(p0.0, c1.0, p1.0), q(p0.1, c1.1, p1.1));
+                let (tx, ty) = (d(p0.0, c1.0, p1.0), d(p0.1, c1.1, p1.1));
+                let l = (tx * tx + ty * ty).sqrt().max(1.0);
+                let (nx, ny) = (-ty / l * 14.0, tx / l * 14.0);
+                strk_m(pm, bt, poly(&[(x - nx, y - ny), (x + nx, y + ny)], false), 6.0, mix(c.base, c.accent, 0.55), 255, m.as_ref());
+            }
+        }
         draw_face(pm, ht, &c, sp, &face, out, m.as_ref());
         if out & SCARF != 0 {
             strk(pm, bt, qd((84.0, 132.0), (125.0, 148.0), (166.0, 132.0)), 12.0, 0xD7263D, 255);
@@ -705,7 +859,7 @@ pub fn draw_desk(s: &St, pm: &mut Pixmap, sc: f32, kb: &(Pixmap, i32, i32)) {
 
     if home {
         // front legs: paws travel in an arc, press the key, bounce on release
-        let pc = paw_color(&c);
+        let (lc, pc) = limbs(&c, sp);
         for (i, (p, sh)) in [(s.lp, (96.0, 140.0)), (s.rp, (154.0, 140.0))].into_iter().enumerate() {
             let d = ((p.tx - p.x).powi(2) + (p.ty - p.y).powi(2)).sqrt();
             let arc_ = -d.min(40.0) * 0.3;
@@ -715,10 +869,11 @@ pub fn draw_desk(s: &St, pm: &mut Pixmap, sc: f32, kb: &(Pixmap, i32, i32)) {
             let hand = (p.x, p.y + lift + arc_ + bounce - 11.0); // toes on the key's top edge so its glow shows
             let leg = || poly(&[sh, (hand.0, hand.1 - 3.0)], false);
             strk(pm, t, leg(), 19.5, ol, 105);
-            strk(pm, t, leg(), 16.0, c.base, 255);
+            strk(pm, t, leg(), 16.0, lc, 255);
             fill(pm, t, oval(hand.0, hand.1, 9.6, 8.2), ol, 105);
             fill(pm, t, oval(hand.0, hand.1, 8.0, 6.8), pc, 255);
-            for dx in [-3.5, 0.0, 3.5] {
+            let toes: &[f32] = if sp == PENGUIN { &[] } else { &[-3.5, 0.0, 3.5] };
+            for dx in toes {
                 strk(pm, t, poly(&[(hand.0 + dx, hand.1 + 3.2), (hand.0 + dx, hand.1 + 5.6)], false), 1.1, ol, 110);
             }
             if i == 1 && tr == SIP { mug(pm, t, hand.0 + 2.0, hand.1 - 8.0, 0.6); }
@@ -735,6 +890,34 @@ pub fn draw_desk(s: &St, pm: &mut Pixmap, sc: f32, kb: &(Pixmap, i32, i32)) {
             }
         }
         if mode == 2 { zs(pm, t, n, 206.0, 78.0); }
+        if s.purring(n) {
+            // purr: little waves beside the head
+            for i in 0..3 {
+                let ph = (n * 1.4 + i as f32 / 3.0).fract();
+                let (x, y) = (186.0 + ph * 18.0, 112.0 - i as f32 * 12.0);
+                strk(pm, t, poly(&[(x, y), (x + 3.0, y - 3.0), (x + 6.0, y), (x + 9.0, y - 3.0)], false), 1.8, 0xB07CC6, fade(ph));
+            }
+        }
+        let cb = n - s.chin_burst;
+        if cb < 1.2 {
+            // chin rub: a ring of hearts
+            for i in 0..7 {
+                let a = (i as f32 / 7.0) * 2.0 * PI - PI / 2.0;
+                let r = 26.0 + cb * 44.0;
+                fill(pm, t, heart(125.0 + a.cos() * r, 96.0 + a.sin() * r * 0.8, 4.0 + cb * 3.0), 0xFF5C8D, fade(cb / 1.2));
+            }
+        }
+        if s.hungry() && n % 10.0 < 3.0 && mode != 2 && s.treat.is_none() {
+            // thought bubble: it wants a treat
+            for (x, y, r) in [(176.0, 70.0, 3.0), (184.0, 58.0, 5.0)] { shape(pm, t, oval(x, y, r, r), 0xFFFFFF, 0xB8B0A8); }
+            shape(pm, t, oval(206.0, 36.0, 22.0, 17.0), 0xFFFFFF, 0xB8B0A8);
+            treat(pm, t, (sp == DOG) as u8, 205.0, 36.0, 1.1);
+        }
+        let ea = n - s.earned_at;
+        if ea < 1.6 {
+            // a treat earned for the bag rises from the keyboard
+            treat(pm, t, 0, KX + 15.0 * U + 6.0, KY - 10.0 - ea / 1.6 * 30.0, 0.9);
+        }
         if let Some(p0) = s.pat {
             for i in 0..2 {
                 let ph = (n - p0 - i as f32 * 0.6) / 1.5; // each heart rises once, both done before PAT_LEN
@@ -761,6 +944,71 @@ pub fn draw_desk(s: &St, pm: &mut Pixmap, sc: f32, kb: &(Pixmap, i32, i32)) {
         }
     }
     if cfg.buddy { draw_friend(s, pm, t, sc, n, mode); }
+    draw_event(pm, t, s.event, n);
+}
+
+/// Holiday decorations: fireworks at New Year, a lantern in Ramadan, sweets at Eid, a flag on national days.
+fn draw_event(pm: &mut Pixmap, t: Transform, ev: u8, n: f32) {
+    match ev {
+        EV_NEWYEAR => {
+            let p = n % 12.0;
+            for (i, (x, y, col)) in [(30.0, 40.0, 0xFFD23F), (238.0, 30.0, 0xFF6FB5), (214.0, 70.0, 0x7CC7FF)].into_iter().enumerate() {
+                let ph = (p - i as f32 * 0.5) / 1.4;
+                if !(0.0..1.0).contains(&ph) { continue; }
+                for k in 0..10 {
+                    let a = k as f32 / 10.0 * 2.0 * PI;
+                    let (r0, r1) = (3.0 + ph * 14.0, 6.0 + ph * 22.0);
+                    strk(pm, t, poly(&[(x + a.cos() * r0, y + a.sin() * r0), (x + a.cos() * r1, y + a.sin() * r1)], false), 2.0, col, fade(ph));
+                }
+            }
+        }
+        EV_RAMADAN => {
+            // hanging lantern and a crescent, top left
+            let (x, y) = (22.0, 44.0);
+            strk(pm, t, poly(&[(x, 0.0), (x, y - 18.0)], false), 1.4, 0x8A6A2B, 220);
+            fill(pm, t, oval(x, y, 18.0, 20.0), 0xFFC864, 60);
+            shape(pm, t, poly(&[(x - 6.0, y - 18.0), (x + 6.0, y - 18.0), (x + 10.0, y - 12.0), (x - 10.0, y - 12.0)], true), 0xC9A227, 0x7A5C14);
+            shape(pm, t, rr(x - 10.0, y - 12.0, 20.0, 24.0, 5.0), 0xFFD889, 0x7A5C14);
+            for dx in [-4.0, 4.0] { strk(pm, t, poly(&[(x + dx, y - 11.0), (x + dx, y + 11.0)], false), 1.4, 0xC9A227, 255); }
+            shape(pm, t, poly(&[(x - 10.0, y + 12.0), (x + 10.0, y + 12.0), (x + 5.0, y + 18.0), (x - 5.0, y + 18.0)], true), 0xC9A227, 0x7A5C14);
+            // crescent: a disc with a smaller one cleared out of it
+            fill(pm, t, oval(50.0, 14.0, 8.0, 8.0), 0xFFE08A, 255);
+            let cut = Paint { blend_mode: tiny_skia::BlendMode::Clear, anti_alias: true, ..Default::default() };
+            if let Some(p) = oval(53.5, 12.0, 7.0, 7.0).finish() { pm.fill_path(&p, &cut, FillRule::Winding, t, None); }
+        }
+        EV_EID => {
+            // a bowl of wrapped sweets, left of the keyboard
+            let (x, y) = (24.0, 168.0);
+            for (dx, dy, col) in [(-7.0, -6.0, 0xFF6FB5), (5.0, -7.0, 0x4CC3FF), (-1.0, -11.0, 0xFFD23F)] {
+                let (cx, cy) = (x + dx, y + dy);
+                fill(pm, t, poly(&[(cx - 9.0, cy - 3.0), (cx - 9.0, cy + 3.0), (cx - 4.0, cy)], true), col, 255);
+                fill(pm, t, poly(&[(cx + 9.0, cy - 3.0), (cx + 9.0, cy + 3.0), (cx + 4.0, cy)], true), col, 255);
+                shape(pm, t, oval(cx, cy, 5.0, 4.0), col, mix(col, 0, 0.4));
+            }
+            let mut b = PathBuilder::new();
+            b.move_to(x - 16.0, y - 4.0);
+            b.quad_to(x, y + 22.0, x + 16.0, y - 4.0);
+            b.close();
+            shape(pm, t, b, 0xF4EFE8, 0x9C8F80);
+        }
+        EV_NATIONAL => {
+            // a small flag on a stand, left of the keyboard
+            let (x, y) = (18.0, 118.0);
+            strk(pm, t, poly(&[(x, y), (x, y + 62.0)], false), 2.2, 0x8A6A4B, 255);
+            fill(pm, t, oval(x, y + 62.0, 7.0, 2.5), 0x8A6A4B, 255);
+            shape(pm, t, rr(x + 1.0, y, 36.0, 24.0, 2.0), 0xE30A17, 0x9E0710);
+            let (cx, cy) = (x + 13.0, y + 12.0);
+            fill(pm, t, oval(cx, cy, 6.6, 6.6), 0xFFFFFF, 255);
+            fill(pm, t, oval(cx + 1.7, cy, 5.3, 5.3), 0xE30A17, 255);
+            let star: Vec<(f32, f32)> = (0..10).map(|k| {
+                let a = k as f32 * PI / 5.0 + PI; // one point faces the crescent
+                let r = if k % 2 == 0 { 3.0 } else { 1.2 };
+                (cx + 8.6 + a.cos() * r, cy + a.sin() * r)
+            }).collect();
+            fill(pm, t, poly(&star, true), 0xFFFFFF, 255);
+        }
+        _ => {}
+    }
 }
 
 /// A smaller second pet right of the desk. It sleeps while you type and wakes when you rest.
@@ -786,15 +1034,16 @@ fn draw_friend(s: &St, pm: &mut Pixmap, t: Transform, sc: f32, n: f32, mode: u8)
     let mut parts: Vec<Part> = vec![];
     parts.extend(match sp {
         BUNNY => part(oval(178.0, 204.0, 14.0, 13.0), ft, 0xFAF7F2),
-        FROG => None,
-        _ => line_part(qd((160.0, 210.0), (214.0, 214.0), (204.0, 168.0 + (s.tail * 1.3).sin() * 8.0)), if sp == FOX { 22.0 } else { 13.0 }, ft, tail_color(&c)),
+        PANDA => part(oval(176.0, 206.0, 10.0, 9.0), ft, c.base),
+        FROG | HAMSTER | PENGUIN => None,
+        _ => line_part(qd((160.0, 210.0), (214.0, 214.0), (204.0, 168.0 + (s.tail * 1.3).sin() * 8.0)), if matches!(sp, FOX | REDPANDA | RAGDOLL) { 22.0 } else { 13.0 }, ft, tail_color(&c)),
     });
     parts.extend(part(body, ft, c.base));
     parts.extend(head_parts(ft, &c, sp, &face));
     let m = silhouette(pm, &parts, outline(&c));
     body_marks(pm, ft, &c, sp, m.as_ref());
     draw_face(pm, ft, &c, sp, &face, 0, m.as_ref());
-    let pc = paw_color(&c);
+    let pc = limbs(&c, sp).1;
     let paws: [(f32, f32); 2] = if swat { [(104.0, 214.0), (66.0, 158.0)] } else { [(104.0, 214.0), (146.0, 214.0)] };
     for (x, y) in paws { shape(pm, ft, oval(x, y, 13.0, 10.0), pc, outline(&c)); }
     if asleep { zs(pm, t.pre_scale(0.6, 0.6), n, (kx - 30.0) / 0.6, 150.0 / 0.6); }
@@ -807,7 +1056,7 @@ pub fn draw_walker(s: &St, pm: &mut Pixmap, sc: f32) {
     let sp = cfg.species;
     let c = coat_for(cfg, sp, cfg.coat);
     let ol = outline(&c);
-    let pc = paw_color(&c);
+    let (lc, pc) = limbs(&c, sp);
     pm.fill(Color::TRANSPARENT);
     let t = Transform::from_scale(sc, sc);
     let (dir, walking) = match s.roam {
@@ -840,9 +1089,10 @@ pub fn draw_walker(s: &St, pm: &mut Pixmap, sc: f32) {
     let face = Face { eyes: if s.swat { Eyes::Happy } else { Eyes::Open }, look: (look.0 * 1.3, look.1 * 1.3), dil, ..Face::calm() };
     let mut parts: Vec<Part> = vec![];
     match sp {
-        FROG => {}
+        FROG | HAMSTER | PENGUIN => {}
         BUNNY => parts.extend(part(oval(30.0, 58.0, 8.0, 7.0), ft, 0xFAF7F2)),
-        FOX => parts.extend(line_part(qd((38.0, 58.0), (14.0, 52.0 + sw), (10.0, 34.0 + sw)), 15.0, ft, c.base)),
+        PANDA => parts.extend(part(oval(32.0, 56.0, 6.0, 5.5), ft, c.base)),
+        FOX | REDPANDA => parts.extend(line_part(qd((38.0, 58.0), (14.0, 52.0 + sw), (10.0, 34.0 + sw)), 15.0, ft, c.base)),
         _ => parts.extend(line_part(qd((36.0, 56.0), (16.0, 46.0 + sw), (20.0, 26.0 + sw)), 8.0, ft, tail_color(&c))),
     }
     let sitting = !walking;
@@ -853,7 +1103,7 @@ pub fn draw_walker(s: &St, pm: &mut Pixmap, sc: f32) {
         let swing = if walking { (s.wphase + ph).sin() * 7.0 } else { 0.0 };
         let lift = if walking { (s.wphase + ph).cos().max(0.0) * 3.0 } else { 0.0 };
         let foot = if s.swat && i == 3 { (104.0, 46.0) } else { (lx + swing, 86.0 - lift) };
-        parts.extend(line_part(poly(&[(lx, 62.0), foot], false), 7.5, ft, c.base));
+        parts.extend(line_part(poly(&[(lx, 62.0), foot], false), 7.5, ft, lc));
         feet.push(foot);
     }
     if sitting {
@@ -892,6 +1142,7 @@ pub fn render_icon(cfg: &Cfg, sp: usize, coat: usize, px: u32) -> Pixmap {
     let (k, tx, ty) = match sp {
         BUNNY => (px as f32 / 150.0, -50.0, 6.0),
         FOX => (px as f32 / 140.0, -55.0, 2.0),
+        AXOLOTL => (px as f32 / 172.0, -39.0, -10.0),
         _ => (px as f32 / 128.0, -61.0, -12.0),
     };
     let t = Transform::from_scale(k, k).pre_translate(tx, ty);
@@ -960,6 +1211,30 @@ mod tests {
         let mut s = mk(&|c| { c.coat = 10; });
         s.react = (s.now(), WINK);
         save("siamese_wink", &frame(&s, 2.0));
+        // every animal's head in a row, then moods, care and holidays
+        let cfg = Cfg::default();
+        let mut row = Pixmap::new(13 * 96, 96).unwrap();
+        for sp in 0..13 {
+            let ic = render_icon(&cfg, sp, 1, 96);
+            row.draw_pixmap(sp as i32 * 96, 0, ic.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+        }
+        save("animals", &row);
+        for (sp, name) in [(PANDA, "panda_purr"), (PENGUIN, "penguin_hungry"), (REDPANDA, "redpanda_grumpy"), (AXOLOTL, "axolotl_newyear"),
+            (FOLD, "fold_ramadan"), (RAGDOLL, "ragdoll_flag_chin"), (SIAMESE, "siamese_eid_earned"), (HAMSTER, "hamster_eating"), (DOG, "dog_ears"), (BUNNY, "bunny_ears")] {
+            let mut s = mk(&|c| { c.species = sp; c.coat = 3; });
+            match sp {
+                PANDA => { s.petting = true; s.pet_since = s.now() - 2.0; s.pat = Some(s.now() - 3.0); }
+                PENGUIN => s.cfg.hunger = 0.9,
+                REDPANDA => s.mood = -0.8,
+                AXOLOTL => s.event = EV_NEWYEAR,
+                FOLD => s.event = EV_RAMADAN,
+                RAGDOLL => { s.event = EV_NATIONAL; s.chin_burst = s.now() - 0.4; }
+                SIAMESE => { s.event = EV_EID; s.earned_at = s.now() - 0.5; }
+                HAMSTER => s.treat = Some((s.now() - 2.4, 0)),
+                _ => {}
+            }
+            save(name, &frame(&s, 2.0));
+        }
         // walker and feather
         let mut s = mk(&|c| { c.coat = 0; c.outfit = BOW; });
         s.roam = Roam::Out { x: 500.0, y: 900.0, target: 900.0, pause: 0.0, dir: 1.0, hop: None };

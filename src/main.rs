@@ -3,7 +3,7 @@
 //! Native Win32 layered windows + tiny-skia software drawing. No webview, no GPU runtime.
 //! Redraws only while something moves; idle it ticks a few times a second and draws nothing.
 //! Privacy: keys are tracked by scan code only while held, to light that key; stats are counts only.
-//! Nothing is logged or sent. The only network call is the opt-in "Check for updates".
+//! Nothing is logged or sent. Network: the update check (GitHub, can be turned off) and opt-in weather.
 
 mod cfg;
 mod draw;
@@ -53,6 +53,10 @@ struct App {
     autostart: bool,
     nid: NOTIFYICONDATAW,
     tip: String,
+    /// last pointer position while petting (client px)
+    pet_last: (f32, f32),
+    purr_on: bool,
+    next_update: f32,
 }
 
 thread_local! { static APP: RefCell<Option<App>> = const { RefCell::new(None) }; }
@@ -68,6 +72,11 @@ const TRAY_MSG: u32 = WM_APP + 1;
 const EX_BASE: u32 = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 const HSHELL_FLASH: usize = 0x8006;
 static SHELL_MSG: AtomicU32 = AtomicU32::new(u32::MAX);
+
+/// The GitHub repository updates come from: the config's, else the one built in (PAWPAL_REPO).
+fn update_repo(cfg: &Cfg) -> String {
+    if cfg.update_repo.is_empty() { option_env!("PAWPAL_REPO").unwrap_or("").to_string() } else { cfg.update_repo.clone() }
+}
 
 impl App {
     fn scale(&self) -> f32 { SIZES[self.st.cfg.size].1 * self.dpi }
@@ -162,6 +171,8 @@ impl App {
         if s.desk { self.present(); }
         if s.walker { self.present_walker(); }
         self.present_feather(n);
+        let purr = self.st.purring(n) && self.st.cfg.sound && !self.hidden;
+        if purr != self.purr_on { self.purr_on = purr; sys::purr(purr); }
         let busy = flying || self.feather_shown;
         self.set_iv(if self.hidden { 1000 } else if busy { 16 } else { s.iv });
     }
@@ -232,6 +243,13 @@ impl App {
             (t > self.work.top + (WH * sc) as i32 && t < self.st.floor - (80.0 * sc) as i32 && r - l > (120.0 * sc) as i32).then_some((l, r, t))
         });
         settings::tick(self.st.pomo_left(n));
+        self.st.event = if self.st.cfg.seasonal { event_now() } else { 0 };
+        // automatic update check: 30 s after start, then every 6 hours
+        if self.st.cfg.auto_update && n >= self.next_update {
+            self.next_update = n + 6.0 * 3600.0;
+            let repo = update_repo(&self.st.cfg);
+            if !repo.is_empty() { check_update(repo, self.desk.hwnd, self.desk.hwnd, true); }
+        }
         let hide = self.st.cfg.hide_fs && fullscreen_busy();
         if hide != self.hidden {
             self.hidden = hide;
@@ -336,13 +354,14 @@ unsafe fn menu(h: HWND) {
     add(m, ID_SETTINGS, t("Settings…"), false);
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     sub(t("Animal"), SPECIES.iter().enumerate().map(|(i, s)| (ID_SPECIES + i, t(s).to_string(), c.species == i)).collect());
-    if c.species != FROG {
+    if own_coat(c.species) {
         sub(t("Coat"), (0..NCOATS).map(|i| (ID_COAT + i, t(coat_name(i)).to_string(), c.coat == i)).collect());
     }
     let mut outfit: Vec<_> = OUTFITS.iter().enumerate().map(|(i, s)| (ID_OUTFIT + i, t(s).to_string(), c.outfit & (1 << i) != 0)).collect();
     outfit.push((ID_SEASONAL, t("Seasonal outfits").into(), c.seasonal));
     sub(t("Outfit"), outfit);
     AppendMenuW(m, MF_SEPARATOR, 0, null());
+    if c.bag > 0 { add(m, ID_FEED, &format!("{} ({})", t("Feed a treat"), c.bag), false); }
     add(m, ID_POMO, t("Focus timer (25 + 5 min)"), pomo);
     add(m, ID_LOCK, &format!("{}\tCtrl+Alt+L", t("Click-through lock")), c.locked);
     add(m, ID_PRIV, &format!("{}\tCtrl+Alt+P", t("Privacy mode")), c.privacy);
@@ -368,8 +387,7 @@ pub(crate) unsafe fn cmd(h: HWND, id: usize) {
             return;
         }
         ID_UPDATE => {
-            let Some(r) = with(|a| a.st.cfg.update_repo.clone()) else { return };
-            let r = if r.is_empty() { option_env!("PAWPAL_REPO").unwrap_or("").to_string() } else { r };
+            let Some(r) = with(|a| update_repo(&a.st.cfg)) else { return };
             let s = settings::hwnd();
             check_update(r, if s.is_null() { h } else { s }, h, false);
             return;
@@ -381,8 +399,8 @@ pub(crate) unsafe fn cmd(h: HWND, id: usize) {
                 let k = c.coat_at(c.coat);
                 [k.base, k.accent, k.extra, k.belly, k.eye][id - ID_COLOR]
             }) else { return };
-            let s = settings::hwnd();
-            let Some(v) = pick_color(if s.is_null() { h } else { s }, if cur == NONE { 0xFFFFFF } else { cur }) else { return };
+            // the settings window's colour picker calls back here with the result
+            let Some(v) = settings::take_picked() else { settings::pick(id, if cur == NONE { 0xFFFFFF } else { cur }); return };
             picked = v;
         }
         _ => {}
@@ -393,8 +411,11 @@ pub(crate) unsafe fn cmd(h: HWND, id: usize) {
             ID_COAT..=114 => c.coat = id - ID_COAT,
             ID_BUDDY_COAT..=164 => c.buddy_coat = id - ID_BUDDY_COAT,
             ID_SIZE..=203 => c.size = id - ID_SIZE,
-            ID_SPECIES..=254 => c.species = id - ID_SPECIES,
-            ID_BUDDY_SPECIES..=264 => c.buddy_species = id - ID_BUDDY_SPECIES,
+            ID_SPECIES..=SP_END => c.species = id - ID_SPECIES,
+            ID_BUDDY_SPECIES..=BSP_END => c.buddy_species = id - ID_BUDDY_SPECIES,
+            ID_FEED => { a.st.feed(); }
+            ID_SOUND => c.sound ^= true,
+            ID_AUTOUPD => c.auto_update ^= true,
             ID_THEME..=366 => c.kb_theme = id - ID_THEME,
             ID_LANG..=371 => { c.tr = id == ID_LANG + 1; i18n::set_lang(c.tr); a.tip.clear(); }
             ID_WEATHER => c.weather ^= true,
@@ -475,11 +496,18 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             })
             .unwrap_or(false);
             if head {
-                with(|a| {
-                    // one click plays the whole pat; it ends by itself after PAT_LEN
-                    if a.st.brk_show { a.st.dismiss_break(); } else { a.st.pat = Some(a.st.now()); }
+                let pet = with(|a| {
+                    // one click plays the whole pat; holding on keeps petting (purr), rubbing under the chin builds a burst
+                    if a.st.brk_show { a.st.dismiss_break(); return false; }
+                    let n = a.st.now();
+                    a.st.pat = Some(n);
+                    a.st.petting = true;
+                    a.st.pet_since = n;
+                    a.pet_last = (x, y);
                     a.set_iv(33);
+                    true
                 });
+                if pet == Some(true) { SetCapture(h); }
             } else {
                 // pick the pet up: it follows the pointer, and keeps your throw when let go
                 let mut p = POINT { x: 0, y: 0 };
@@ -501,7 +529,15 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_MOUSEMOVE => {
             let mut p = POINT { x: 0, y: 0 };
             GetCursorPos(&mut p);
+            let (x, y) = lxy(lp);
             with(|a| {
+                if a.st.petting {
+                    let s = a.scale();
+                    let d = ((x - a.pet_last.0).powi(2) + (y - a.pet_last.1).powi(2)).sqrt() / s;
+                    a.pet_last = (x, y);
+                    a.st.rub(x / s, y / s, d);
+                    return;
+                }
                 let Some((off, s)) = a.drag else { return };
                 let n = a.st.now();
                 a.drag = Some((off, [s[1], (p.x as f32, p.y as f32, n)]));
@@ -513,6 +549,14 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_LBUTTONUP => { ReleaseCapture(); 0 }
         WM_CAPTURECHANGED => {
             with(|a| {
+                if a.st.petting {
+                    // let go: a long pet winds down instead of stopping at once
+                    let n = a.st.now();
+                    a.st.petting = false;
+                    if a.st.pat.is_some_and(|p0| n - p0 > PAT_LEN - 0.6) { a.st.pat = Some(n - PAT_LEN + 0.6); }
+                    a.st.active_until = n + 0.6;
+                    return;
+                }
                 let Some((_, s)) = a.drag.take() else { return };
                 let n = a.st.now();
                 let dt = (s[1].2 - s[0].2).max(0.008);
@@ -548,7 +592,7 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             match wp { 1 => cmd(h, ID_LOCK), 2 => cmd(h, ID_PRIV), _ => {} }
             0
         }
-        WM_DESTROY => { with(|a| a.save_pos()); PostQuitMessage(0); 0 }
+        WM_DESTROY => { with(|a| a.save_pos()); sys::purr(false); PostQuitMessage(0); 0 }
         _ => DefWindowProcW(h, m, wp, lp),
     }
 }
@@ -610,7 +654,7 @@ fn main() {
             st: St::new(cfg), desk: Layer::new(h), walker: Layer::new(wh), walker_shown: false, feather, feather_shown: false,
             fly: None, drag: None, last_t: 0.0, work: zeroed(), dpi, iv: 0,
             kb: (Pixmap::new(1, 1).expect("pixmap"), 0, 0), meter: Meter::new(), next_sys: 0.0, hidden: false,
-            autostart: autostart_get(), nid, tip: String::new(),
+            autostart: autostart_get(), nid, tip: String::new(), pet_last: (0.0, 0.0), purr_on: false, next_update: 0.0,
         };
         APP.with(|a| *a.borrow_mut() = Some(app));
         with(|a| {
@@ -638,10 +682,6 @@ fn main() {
         SHELL_MSG.store(RegisterWindowMessageW(wide("SHELLHOOK").as_ptr()), Relaxed);
         RegisterShellHookWindow(h);
         spawn_pw_watch();
-        // quiet update check shortly after start; needs a GitHub repository with releases (PAWPAL_REPO at build time)
-        let repo = with(|a| a.st.cfg.update_repo.clone()).unwrap_or_default();
-        let repo = if repo.is_empty() { option_env!("PAWPAL_REPO").unwrap_or("").to_string() } else { repo };
-        if !repo.is_empty() { check_update(repo, h, h, true); }
 
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {

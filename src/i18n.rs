@@ -15,6 +15,8 @@ pub fn t(s: &str) -> &str {
 const TABLE: &[(&str, &str)] = &[
     // animals, coats, patterns
     ("Cat", "Kedi"), ("Dog", "Köpek"), ("Fox", "Tilki"), ("Bunny", "Tavşan"), ("Frog", "Kurbağa"),
+    ("Hamster", "Hamster"), ("Panda", "Panda"), ("Penguin", "Penguen"), ("Red panda", "Kızıl panda"),
+    ("Scottish fold", "Scottish fold"), ("Ragdoll", "Ragdoll"), ("Axolotl", "Aksolotl"),
     ("Orange tabby", "Turuncu tekir"), ("Brown tabby", "Kahverengi tekir"), ("Gray tabby", "Gri tekir"), ("Cream", "Krem"),
     ("Tuxedo", "Smokin"), ("Black", "Siyah"), ("White", "Beyaz"), ("Blue-gray", "Mavi-gri"), ("Calico", "Üç renkli"),
     ("Tortoiseshell", "Kaplumbağa"), ("Siamese", "Siyam"), ("Flame point", "Alev uçlu"),
@@ -80,6 +82,14 @@ const TABLE: &[(&str, &str)] = &[
     ("You have the latest version", "En son sürüm sende"),
     ("No releases found for that repository.", "Bu depoda sürüm bulunamadı."),
     ("The update could not be installed. Pawpal is unchanged.", "Güncelleme kurulamadı. Pawpal değişmedi."),
+    // care, sound, updates, colour picker
+    ("Feed a treat", "Ödül ver"), ("Feed", "Besle"), ("Hunger", "Açlık"), ("Care", "Bakım"),
+    ("Treats in the bag", "Torbadaki ödül"), ("One every 1000 keys", "Her 1000 tuşta bir"),
+    ("This animal always wears its own colours.", "Bu hayvanın renkleri sabittir."),
+    ("Purr sound", "Mırlama sesi"), ("Purrs while you hold its head", "Başını tutunca mırlar"),
+    ("Automatic update checks", "Otomatik güncelleme denetimi"), ("Looks for a new version every 6 hours", "6 saatte bir yeni sürüme bakar"),
+    ("Pick a colour", "Renk seç"), ("New", "Yeni"), ("Current", "Şimdiki"), ("Apply", "Uygula"), ("Cancel", "Vazgeç"),
+    ("Hold its head to pet it longer. Rub under the chin.", "Daha uzun sevmek için başını tut. Çenesinin altını kaşı."),
 ];
 
 #[cfg(test)]

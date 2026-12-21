@@ -3,7 +3,7 @@
 //! Every clickable item carries a command id, so changes go through the same `crate::cmd`
 //! as the right-click menu. Follows the Windows light/dark setting.
 use crate::cfg::*;
-use crate::draw::{arc, coat_for, draw_desk, fill, hue, kb_base, mix, oval, poly, render_icon, rr, strk, PATS, PAT_NAMES};
+use crate::draw::{arc, coat_for, draw_desk, fill, hue, kb_base, mix, oval, own_coat, poly, render_icon, rr, strk, PATS, PAT_NAMES};
 use crate::state::{St, W, H};
 use crate::i18n::{t, LANGS};
 use crate::sys::{dark_mode, style_frame, wide};
@@ -12,12 +12,12 @@ use std::{
     mem::{size_of, zeroed},
     ptr::{null, null_mut},
 };
-use tiny_skia::{Pixmap, PixmapPaint, Transform};
+use tiny_skia::{Color, FillRule, GradientStop, LinearGradient, Paint, Pixmap, PixmapPaint, Point, SpreadMode, Transform};
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
     System::LibraryLoader::GetModuleHandleW,
-    UI::{Input::KeyboardAndMouse::{GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT}, WindowsAndMessaging::*},
+    UI::{Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_SHIFT}, WindowsAndMessaging::*},
 };
 
 const CW: f32 = 780.0; // client size, logical px
@@ -41,7 +41,7 @@ const TOGGLES: [(usize, &str, &str); 14] = [
     (ID_PRIV, "Privacy mode", "Hide which keys light up  ·  Ctrl+Alt+P"),
     (ID_GREEN, "Green screen", "For streaming overlays"),
     (ID_AUTOSTART, "Start with Windows", "Launch when you sign in"),
-    (ID_BUDDY, "Second pet", "A friend that naps while you type"),
+    (ID_SOUND, "Purr sound", "Purrs while you hold its head"),
 ];
 
 #[derive(Clone, Copy)]
@@ -58,8 +58,70 @@ struct Win {
     h: HWND, cat: HWND, d: f32, page: usize, info: Info, dark: bool,
     hits: Vec<((f32, f32, f32, f32), usize)>, hover: usize, focus: Option<usize>,
     fonts: [HFONT; 5], dib: (HDC, HBITMAP, *mut u8, i32, i32),
+    /// the colour picker sheet, when open
+    pick: Option<Pick>,
+    /// dragging in the picker: 1 the colour square, 2 the hue bar
+    drag: u8,
 }
-thread_local! { static WIN: RefCell<Option<Win>> = const { RefCell::new(None) }; }
+thread_local! {
+    static WIN: RefCell<Option<Win>> = const { RefCell::new(None) };
+    static PICKED: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+// ---------- colour picker ----------
+/// Which colour is being picked (its command id), what it was, and the new one as hue/saturation/value.
+#[derive(Clone)]
+struct Pick { id: usize, orig: u32, h: f32, s: f32, v: f32, hex: Option<String> }
+const PK_SV: usize = 2000;
+const PK_HUE: usize = 2001;
+const PK_HEX: usize = 2002;
+const PK_CANCEL: usize = 2003;
+const PK_OK: usize = 2004;
+const PK_OLD: usize = 2005;
+const PK_PRESET: usize = 2010; // +0..15
+const PRESETS: [u32; 16] = [
+    0xFFFFFF, 0xF3E6D0, 0xE8B07A, 0xD9822B, 0x8A5A2B, 0x4A362C, 0x9AA3AD, 0x2B2B2E,
+    0xF2A0AC, 0xE4572E, 0xF5C518, 0x4CAF50, 0x6FCFC0, 0x5DA9E9, 0x3A6EA5, 0x9B6CE6,
+];
+// sheet layout (logical px)
+const PX: f32 = 150.0;
+const PY: f32 = 56.0;
+const PW: f32 = 480.0;
+const PH: f32 = 448.0;
+const SVX: f32 = PX + 24.0;
+const SVY: f32 = PY + 64.0;
+const SVS: f32 = 240.0;
+const HUX: f32 = PX + 278.0;
+const HUW: f32 = 22.0;
+const RX: f32 = PX + 318.0;
+const RW: f32 = 138.0;
+
+pub fn hsv(h: f32, s: f32, v: f32) -> u32 {
+    let c = v * s;
+    let hp = (h / 60.0).rem_euclid(6.0);
+    let x = c * (1.0 - (hp % 2.0 - 1.0).abs());
+    let (r, g, b) = match hp as u32 { 0 => (c, x, 0.0), 1 => (x, c, 0.0), 2 => (0.0, c, x), 3 => (0.0, x, c), 4 => (x, 0.0, c), _ => (c, 0.0, x) };
+    let k = |f: f32| ((f + v - c) * 255.0).round().clamp(0.0, 255.0) as u32;
+    (k(r) << 16) | (k(g) << 8) | k(b)
+}
+pub fn to_hsv(c: u32) -> (f32, f32, f32) {
+    let (r, g, b) = (((c >> 16) & 255) as f32 / 255.0, ((c >> 8) & 255) as f32 / 255.0, (c & 255) as f32 / 255.0);
+    let (mx, mn) = (r.max(g).max(b), r.min(g).min(b));
+    let d = mx - mn;
+    let h = if d == 0.0 { 0.0 } else if mx == r { 60.0 * ((g - b) / d).rem_euclid(6.0) } else if mx == g { 60.0 * ((b - r) / d + 2.0) } else { 60.0 * ((r - g) / d + 4.0) };
+    (h, if mx == 0.0 { 0.0 } else { d / mx }, mx)
+}
+fn rgba(c: u32, a: u8) -> Color { Color::from_rgba8((c >> 16) as u8, (c >> 8) as u8, c as u8, a) }
+
+/// Open the picker for colour command `id`, starting at `cur`.
+pub fn pick(id: usize, cur: u32) {
+    let (h, s, v) = to_hsv(cur);
+    if let Some(hw) = with(|w| { w.pick = Some(Pick { id, orig: cur, h, s, v, hex: None }); w.focus = None; w.h }) {
+        unsafe { InvalidateRect(hw, null(), 0); }
+    }
+}
+/// The colour the picker just applied, taken once.
+pub fn take_picked() -> Option<u32> { PICKED.with(|p| p.take()) }
 
 pub fn hwnd() -> HWND { WIN.with(|w| w.borrow().as_ref().map_or(null_mut(), |w| w.h)) }
 fn with<R>(f: impl FnOnce(&mut Win) -> R) -> Option<R> { WIN.with(|w| w.try_borrow_mut().ok()?.as_mut().map(f)) }
@@ -90,6 +152,7 @@ pub unsafe fn open(cat: HWND, d: f32, info: Info) {
     let dark = dark_mode();
     WIN.with(|w| *w.borrow_mut() = Some(Win {
         h: null_mut(), cat, d, page: 0, info, dark, hits: vec![], hover: 0, focus: None, fonts, dib: (null_mut(), null_mut(), null_mut(), 0, 0),
+        pick: None, drag: 0,
     }));
     let h = CreateWindowExW(WS_EX_APPWINDOW, cls.as_ptr(), wide("Pawpal").as_ptr(), style,
         CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), inst, null());
@@ -223,6 +286,12 @@ impl Ui<'_> {
         self.rect(x, y, w, h, 12.0, if on { mix(p.card, p.acc, 0.10) } else if hov { p.hover } else { p.card });
         strk(&mut self.pm, self.t, rr(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 12.0), if on { 2.0 } else { 1.0 }, if on { p.acc } else { p.line }, 255);
     }
+    /// Rounded rectangle filled with a gradient between two colours (top-left to bottom-right along a, b).
+    fn grad(&mut self, r: (f32, f32, f32, f32), rad: f32, a: (f32, f32), b: (f32, f32), stops: Vec<GradientStop>) {
+        let Some(sh) = LinearGradient::new(Point::from_xy(a.0, a.1), Point::from_xy(b.0, b.1), stops, SpreadMode::Pad, Transform::identity()) else { return };
+        let paint = Paint { shader: sh, anti_alias: true, ..Default::default() };
+        if let Some(p) = rr(r.0, r.1, r.2, r.3, rad).finish() { self.pm.fill_path(&p, &paint, FillRule::Winding, self.t, None); }
+    }
     fn img(&mut self, pm: &Pixmap, x: f32, y: f32) {
         self.pm.draw_pixmap((x * self.d) as i32, (y * self.d) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
@@ -340,7 +409,7 @@ fn paint(w: &mut Win) {
         let pv = preview(&info, pww - 16.0, phh - 34.0, d);
         let (iw, ih) = (pv.width() as f32 / d, pv.height() as f32 / d);
         u.img(&pv, px + (pww - iw) / 2.0, py + 8.0 + (phh - 34.0 - ih) / 2.0);
-        let name = if c.species == crate::draw::FROG { "Frog".to_string() } else { format!("{} {}", t(coat_name(c.coat)), t(SPECIES[c.species]).to_lowercase()) };
+        let name = if !own_coat(c.species) { t(SPECIES[c.species]).to_string() } else { format!("{} {}", t(coat_name(c.coat)), t(SPECIES[c.species]).to_lowercase()) };
         u.text(px, py + phh - 28.0, pww, 20.0, &name, p.sub, 1, CENTER);
 
         // page
@@ -349,36 +418,47 @@ fn paint(w: &mut Win) {
         match w.page {
             0 => {
                 u.section(64.0, "Animal");
+                let pitch = (CWID + 6.0) / 7.0;
                 for (i, sp) in SPECIES.iter().enumerate() {
-                    let x = X0 + i as f32 * 100.0;
-                    u.tile(x, 88.0, 92.0, 104.0, c.species == i, ID_SPECIES + i);
-                    let ic = render_icon(c, i, c.coat, (58.0 * d) as u32);
-                    u.img(&ic, x + 17.0, 96.0);
-                    u.text(x, 160.0, 92.0, 22.0, sp, p.text, 0, CENTER);
+                    let (x, y) = (X0 + (i % 7) as f32 * pitch, 88.0 + (i / 7) as f32 * 86.0);
+                    u.tile(x, y, pitch - 6.0, 80.0, c.species == i, ID_SPECIES + i);
+                    let ic = render_icon(c, i, c.coat, (44.0 * d) as u32);
+                    u.img(&ic, x + (pitch - 50.0) / 2.0, y + 6.0);
+                    u.text(x, y + 54.0, pitch - 6.0, 20.0, sp, p.text, 1, CENTER);
                 }
-                if c.species != crate::draw::FROG {
-                    u.section(210.0, &format!("{}  ·  {}", t("Coat"), t(coat_name(c.coat))));
+                if own_coat(c.species) {
+                    u.section(266.0, &format!("{}  ·  {}", t("Coat"), t(coat_name(c.coat))));
                     for i in 0..NCOATS {
                         let (a, b) = coat_pair(c, i);
-                        u.swatch(X0 + 16.0 + i as f32 * 34.5, 252.0, 12.0, a, b, c.coat == i, ID_COAT + i);
+                        u.swatch(X0 + 16.0 + i as f32 * 34.5, 302.0, 12.0, a, b, c.coat == i, ID_COAT + i);
                     }
-                    u.text(X0, 274.0, CWID, 18.0, "The last three are custom coats: change them on the Look page.", p.sub, 1, LEFT);
+                } else {
+                    u.section(266.0, "Coat");
+                    u.text(X0, 292.0, CWID, 20.0, "This animal always wears its own colours.", p.sub, 0, LEFT);
                 }
-                u.card(X0, 306.0, CWID, 56.0);
-                u.toggle(X0, 306.0, CWID, "Second pet", "A small friend sits next to the desk. It naps while you type.", c.buddy, ID_BUDDY);
+                // care: hunger and the treat bag
+                u.card(X0, 330.0, CWID, 66.0);
+                u.text(X0 + 16.0, 338.0, 120.0, 22.0, "Hunger", p.text, 2, LEFT);
+                u.rect(X0 + 16.0, 368.0, 200.0, 8.0, 4.0, p.line);
+                let hc = if c.hunger < 0.4 { 0x4CAF50 } else if c.hunger < 0.7 { 0xF5A623 } else { 0xE4572E };
+                u.rect(X0 + 16.0, 368.0, (200.0 * c.hunger).max(8.0), 8.0, 4.0, hc);
+                u.text(X0 + 236.0, 338.0, 150.0, 22.0, &format!("{}: {}", t("Treats in the bag"), c.bag), p.text, 0, LEFT);
+                u.text(X0 + 236.0, 360.0, 150.0, 20.0, "One every 1000 keys", p.sub, 1, LEFT);
+                u.button(X0 + CWID - 16.0 - 100.0, 345.0, 100.0, "Feed", c.bag > 0 && c.hunger > 0.3, ID_FEED);
+                u.card(X0, 408.0, CWID, 56.0);
+                u.toggle(X0, 408.0, CWID, "Second pet", "A small friend sits next to the desk. It naps while you type.", c.buddy, ID_BUDDY);
                 if c.buddy {
-                    u.section(376.0, "Friend");
-                    for (i, sp) in SPECIES.iter().enumerate() {
-                        let x = X0 + i as f32 * 76.0;
-                        u.tile(x, 400.0, 68.0, 76.0, c.buddy_species == i, ID_BUDDY_SPECIES + i);
-                        let ic = render_icon(c, i, c.buddy_coat, (40.0 * d) as u32);
-                        u.img(&ic, x + 14.0, 404.0);
-                        u.text(x, 448.0, 68.0, 20.0, sp, p.text, 1, CENTER);
+                    let pitch = CWID / 13.0;
+                    for i in 0..SPECIES.len() {
+                        let x = X0 + i as f32 * pitch;
+                        u.tile(x, 474.0, pitch - 4.0, 42.0, c.buddy_species == i, ID_BUDDY_SPECIES + i);
+                        let ic = render_icon(c, i, c.buddy_coat, (32.0 * d) as u32);
+                        u.img(&ic, x + (pitch - 36.0) / 2.0, 479.0);
                     }
-                    if c.buddy_species != crate::draw::FROG {
+                    if own_coat(c.buddy_species) {
                         for i in 0..NCOATS {
                             let (a, b) = coat_pair(c, i);
-                            u.swatch(X0 + 16.0 + i as f32 * 34.5, 504.0, 12.0, a, b, c.buddy_coat == i, ID_BUDDY_COAT + i);
+                            u.swatch(X0 + 13.0 + i as f32 * 34.5, 538.0, 9.0, a, b, c.buddy_coat == i, ID_BUDDY_COAT + i);
                         }
                     }
                 }
@@ -424,7 +504,7 @@ fn paint(w: &mut Win) {
                 u.text(X0, 410.0, CWID, 18.0, "Pick any colour to switch to the Custom theme. RGB animates while you type.", p.sub, 1, LEFT);
             }
             3 => {
-                let vals = [c.follow, c.roam, c.perch, c.feather, c.tricks, c.music, c.auto_pw, c.weather, c.hide_fs, c.locked, c.privacy, c.green, info.autostart, c.buddy];
+                let vals = [c.follow, c.roam, c.perch, c.feather, c.tricks, c.music, c.auto_pw, c.weather, c.hide_fs, c.locked, c.privacy, c.green, info.autostart, c.sound];
                 let cw = (CWID - 12.0) / 2.0;
                 for col in 0..2 {
                     let x = X0 + col as f32 * (cw + 12.0);
@@ -486,7 +566,17 @@ fn paint(w: &mut Win) {
                 u.button(X0 + 222.0, 336.0, 160.0, "Quit Pawpal", false, ID_QUIT);
                 u.section(396.0, "Language");
                 u.seg(X0, 420.0, 280.0, &LANGS, c.tr as usize, ID_LANG);
+                u.card(X0, 478.0, CWID, 56.0);
+                u.toggle(X0, 478.0, CWID, "Automatic update checks", "Looks for a new version every 6 hours", c.auto_update, ID_AUTOUPD);
             }
+        }
+        if let Some(pk) = w.pick.clone() {
+            // flatten the page (shapes and text) first, so the sheet covers its text too
+            to_dib(&u, w.dib.0, w.dib.2, pw, ph, d);
+            let src = std::slice::from_raw_parts(w.dib.2, (pw * ph * 4) as usize);
+            for (o, s) in u.pm.data_mut().chunks_exact_mut(4).zip(src.chunks_exact(4)) { o.copy_from_slice(&[s[2], s[1], s[0], 255]); }
+            u.texts.clear();
+            picker(&mut u, &pk, w.dark);
         }
         // keyboard focus ring
         if let Some(f) = w.focus {
@@ -495,25 +585,119 @@ fn paint(w: &mut Win) {
             }
         }
 
-        // pixels to the DIB, then text with GDI on top, then to the window
-        let dst = std::slice::from_raw_parts_mut(w.dib.2, (pw * ph * 4) as usize);
-        for (o, s) in dst.chunks_exact_mut(4).zip(u.pm.data().chunks_exact(4)) {
-            o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = 255;
-        }
+        to_dib(&u, w.dib.0, w.dib.2, pw, ph, d);
         let dc = w.dib.0;
-        SetBkMode(dc, TRANSPARENT as i32);
-        for t in &u.texts {
-            SelectObject(dc, w.fonts[t.f]);
-            SetTextColor(dc, ((t.c & 0xFF) << 16) | (t.c & 0xFF00) | ((t.c >> 16) & 0xFF));
-            let mut r = RECT { left: (t.r.0 * d) as i32, top: (t.r.1 * d) as i32, right: ((t.r.0 + t.r.2) * d) as i32, bottom: ((t.r.1 + t.r.3) * d) as i32 };
-            let s = wide(&t.s);
-            DrawTextW(dc, s.as_ptr(), s.len() as i32 - 1, &mut r, t.fmt);
-        }
         w.hits = u.hits;
         let mut ps: PAINTSTRUCT = zeroed();
         let wdc = BeginPaint(w.h, &mut ps);
         BitBlt(wdc, 0, 0, pw, ph, dc, 0, 0, SRCCOPY);
         EndPaint(w.h, &ps);
+    }
+}
+
+/// The colour picker: a sheet over the page with a colour square, a hue bar, presets and hex entry.
+fn picker(u: &mut Ui, pk: &Pick, dark: bool) {
+    let p = u.p;
+    u.hits.clear(); // only the sheet is clickable
+    fill(&mut u.pm, u.t, rr(0.0, 0.0, CW, CH, 0.0), 0x000000, if dark { 120 } else { 80 });
+    fill(&mut u.pm, u.t, rr(PX - 1.0, PY + 3.0, PW + 2.0, PH + 3.0, 18.0), 0x000000, 40);
+    u.rect(PX, PY, PW, PH, 16.0, p.card);
+    u.text(PX + 24.0, PY + 18.0, 300.0, 30.0, "Pick a colour", p.text, 3, LEFT);
+    let cur = hsv(pk.h, pk.s, pk.v);
+    // colour square: the pure hue, white fading in from the left, black from the bottom
+    u.hit(SVX, SVY, SVS, SVS, PK_SV);
+    u.rect(SVX, SVY, SVS, SVS, 12.0, hsv(pk.h, 1.0, 1.0));
+    let r = (SVX, SVY, SVS, SVS);
+    u.grad(r, 12.0, (SVX, 0.0), (SVX + SVS, 0.0), vec![GradientStop::new(0.0, rgba(0xFFFFFF, 255)), GradientStop::new(1.0, rgba(0xFFFFFF, 0))]);
+    u.grad(r, 12.0, (0.0, SVY), (0.0, SVY + SVS), vec![GradientStop::new(0.0, rgba(0, 0)), GradientStop::new(1.0, rgba(0, 255))]);
+    strk(&mut u.pm, u.t, rr(SVX, SVY, SVS, SVS, 12.0), 1.0, 0x000000, 30);
+    let (mx, my) = (SVX + pk.s * SVS, SVY + (1.0 - pk.v) * SVS);
+    fill(&mut u.pm, u.t, oval(mx, my, 9.0, 9.0), cur, 255);
+    strk(&mut u.pm, u.t, oval(mx, my, 9.0, 9.0), 3.0, 0xFFFFFF, 255);
+    strk(&mut u.pm, u.t, oval(mx, my, 10.8, 10.8), 1.0, 0x000000, 70);
+    // hue bar
+    u.hit(HUX - 4.0, SVY, HUW + 8.0, SVS, PK_HUE);
+    let stops = (0..=6).map(|i| GradientStop::new(i as f32 / 6.0, rgba(hsv(i as f32 * 60.0, 1.0, 1.0), 255))).collect();
+    u.grad((HUX, SVY, HUW, SVS), HUW / 2.0, (0.0, SVY), (0.0, SVY + SVS), stops);
+    let hy = SVY + pk.h / 360.0 * SVS;
+    fill(&mut u.pm, u.t, rr(HUX - 3.0, hy - 5.0, HUW + 6.0, 10.0, 5.0), 0xFFFFFF, 255);
+    strk(&mut u.pm, u.t, rr(HUX - 3.0, hy - 5.0, HUW + 6.0, 10.0, 5.0), 1.0, 0x000000, 70);
+    // new over current; click current to go back to it
+    let ink = |c: u32| if 0.3 * ((c >> 16) & 255) as f32 + 0.59 * ((c >> 8) & 255) as f32 + 0.11 * (c & 255) as f32 > 150.0 { 0x1C1C1F } else { 0xFFFFFF };
+    u.rect(RX, SVY, RW, 92.0, 12.0, pk.orig);
+    u.rect(RX, SVY, RW, 60.0, 12.0, cur);
+    u.rect(RX, SVY + 46.0, RW, 14.0, 0.0, cur);
+    strk(&mut u.pm, u.t, rr(RX, SVY, RW, 92.0, 12.0), 1.0, 0x000000, 30);
+    u.text(RX + 12.0, SVY + 6.0, RW - 24.0, 20.0, "New", ink(cur), 1, LEFT);
+    u.hit(RX, SVY + 60.0, RW, 32.0, PK_OLD);
+    u.text(RX + 12.0, SVY + 60.0, RW - 24.0, 32.0, "Current", ink(pk.orig), 1, LEFT);
+    // hex field: click, then type six hex digits
+    let editing = pk.hex.is_some();
+    let hov = u.hit(RX, SVY + 108.0, RW, 36.0, PK_HEX);
+    u.rect(RX, SVY + 108.0, RW, 36.0, 10.0, if hov && !editing { p.hover } else { p.bg });
+    strk(&mut u.pm, u.t, rr(RX + 0.5, SVY + 108.5, RW - 1.0, 35.0, 10.0), if editing { 2.0 } else { 1.0 }, if editing { p.acc } else { p.line }, 255);
+    let hex = match &pk.hex { Some(s) => format!("#{s}|"), None => format!("#{cur:06X}") };
+    u.text(RX + 14.0, SVY + 108.0, RW - 28.0, 36.0, &hex, p.text, 0, LEFT);
+    // presets
+    for (i, &c) in PRESETS.iter().enumerate() {
+        let (cx, cy) = (RX + 17.0 + (i % 4) as f32 * 34.5, SVY + 172.0 + (i / 4) as f32 * 34.0);
+        u.swatch(cx, cy, 12.0, c, c, c == cur, PK_PRESET + i);
+    }
+    u.button(PX + PW - 24.0 - 120.0, PY + PH - 60.0, 120.0, "Apply", true, PK_OK);
+    u.button(PX + PW - 24.0 - 120.0 - 12.0 - 110.0, PY + PH - 60.0, 110.0, "Cancel", false, PK_CANCEL);
+}
+
+/// Pointer at (x, y) in logical px while dragging in the square (1) or the hue bar (2).
+fn pick_drag(w: &mut Win, x: f32, y: f32) {
+    let Some(pk) = w.pick.as_mut() else { return };
+    let fy = ((y - SVY) / SVS).clamp(0.0, 1.0);
+    if w.drag == 1 {
+        pk.s = ((x - SVX) / SVS).clamp(0.0, 1.0);
+        pk.v = 1.0 - fy;
+    } else {
+        pk.h = (fy * 360.0).min(359.9);
+    }
+    pk.hex = None;
+}
+/// A click in the picker sheet. Returns the colour command and value to apply, if any.
+fn pick_click(w: &mut Win, id: usize) -> Option<(usize, u32)> {
+    let pk = w.pick.as_mut()?;
+    match id {
+        PK_OK => {
+            let v = hsv(pk.h, pk.s, pk.v);
+            let id = pk.id;
+            w.pick = None;
+            return Some((id, v));
+        }
+        PK_CANCEL => w.pick = None,
+        PK_OLD => { (pk.h, pk.s, pk.v) = to_hsv(pk.orig); pk.hex = None; }
+        PK_HEX => pk.hex = Some(String::new()),
+        _ if (PK_PRESET..PK_PRESET + PRESETS.len()).contains(&id) => { (pk.h, pk.s, pk.v) = to_hsv(PRESETS[id - PK_PRESET]); pk.hex = None; }
+        _ => {}
+    }
+    None
+}
+unsafe fn pick_apply(h: HWND, r: Option<(usize, u32)>) {
+    InvalidateRect(h, null(), 0);
+    let Some((id, v)) = r else { return };
+    let Some(cat) = with(|w| w.cat) else { return };
+    PICKED.with(|p| p.set(Some(v)));
+    crate::cmd(cat, id);
+}
+
+/// Pixels to the DIB, then text with GDI on top.
+unsafe fn to_dib(u: &Ui, dc: HDC, bits: *mut u8, pw: i32, ph: i32, d: f32) {
+    let dst = std::slice::from_raw_parts_mut(bits, (pw * ph * 4) as usize);
+    for (o, s) in dst.chunks_exact_mut(4).zip(u.pm.data().chunks_exact(4)) {
+        o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = 255;
+    }
+    SetBkMode(dc, TRANSPARENT as i32);
+    for t in &u.texts {
+        SelectObject(dc, u.fonts[t.f]);
+        SetTextColor(dc, ((t.c & 0xFF) << 16) | (t.c & 0xFF00) | ((t.c >> 16) & 0xFF));
+        let mut r = RECT { left: (t.r.0 * d) as i32, top: (t.r.1 * d) as i32, right: ((t.r.0 + t.r.2) * d) as i32, bottom: ((t.r.1 + t.r.3) * d) as i32 };
+        let s = wide(&t.s);
+        DrawTextW(dc, s.as_ptr(), s.len() as i32 - 1, &mut r, t.fmt);
     }
 }
 
@@ -523,12 +707,15 @@ fn hit_at(w: &Win, lp: LPARAM) -> usize {
 }
 
 unsafe fn activate(h: HWND, id: usize) {
-    if id >= NAV {
+    if with(|w| w.pick.is_some()) == Some(true) {
+        let r = with(|w| pick_click(w, id)).flatten();
+        pick_apply(h, r);
+    } else if id >= NAV {
         with(|w| { w.page = id - NAV; w.focus = None; });
         InvalidateRect(h, null(), 0);
     } else if id != 0 {
         let Some(cat) = with(|w| w.cat) else { return };
-        crate::cmd(cat, id); // never with our borrow held: cmd may open a colour dialog
+        crate::cmd(cat, id); // never with our borrow held: cmd calls back into this window
     }
 }
 
@@ -539,6 +726,23 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             0
         }
         WM_ERASEBKGND => 1,
+        WM_LBUTTONDOWN => {
+            let dragging = with(|w| {
+                let id = hit_at(w, lp);
+                if w.pick.is_none() || !(id == PK_SV || id == PK_HUE) { return false; }
+                w.drag = if id == PK_SV { 1 } else { 2 };
+                pick_drag(w, ((lp & 0xFFFF) as i16) as f32 / w.d, (((lp >> 16) & 0xFFFF) as i16) as f32 / w.d);
+                true
+            });
+            if dragging == Some(true) { SetCapture(h); InvalidateRect(h, null(), 0); }
+            0
+        }
+        WM_MOUSEMOVE if with(|w| w.drag != 0) == Some(true) => {
+            with(|w| pick_drag(w, ((lp & 0xFFFF) as i16) as f32 / w.d, (((lp >> 16) & 0xFFFF) as i16) as f32 / w.d));
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_CAPTURECHANGED => { with(|w| w.drag = 0); 0 }
         WM_MOUSEMOVE => {
             let ch = with(|w| {
                 let id = hit_at(w, lp);
@@ -564,8 +768,30 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
             1
         }
         WM_LBUTTONUP => {
+            if with(|w| w.drag != 0) == Some(true) { ReleaseCapture(); return 0; }
             let id = with(|w| { w.focus = None; hit_at(w, lp) }).unwrap_or(0);
             activate(h, id);
+            0
+        }
+        WM_CHAR if with(|w| w.pick.as_ref().is_some_and(|p| p.hex.is_some())) == Some(true) => {
+            // typing a hex colour
+            let ch = char::from_u32(wp as u32).unwrap_or('\0');
+            with(|w| {
+                let Some(pk) = w.pick.as_mut() else { return };
+                let Some(hex) = pk.hex.as_mut() else { return };
+                if ch == '\u{8}' { hex.pop(); } else if ch.is_ascii_hexdigit() && hex.len() < 6 { hex.push(ch.to_ascii_uppercase()); }
+                if hex.len() == 6 { if let Ok(v) = u32::from_str_radix(hex, 16) { (pk.h, pk.s, pk.v) = to_hsv(v); } }
+            });
+            InvalidateRect(h, null(), 0);
+            0
+        }
+        WM_KEYDOWN if with(|w| w.pick.is_some()) == Some(true) => {
+            let r = match wp as u16 {
+                0x1B => with(|w| pick_click(w, PK_CANCEL)).flatten(),
+                0x0D => with(|w| pick_click(w, PK_OK)).flatten(),
+                _ => return 0,
+            };
+            pick_apply(h, r);
             0
         }
         WM_KEYDOWN => {
@@ -631,15 +857,25 @@ mod tests {
             cfg.peak = 96;
             cfg.treats = 48;
             let info = Info { cfg, autostart: true, pomo: Some((true, 0.62)), day: today() };
-            for (page, dark) in [(0, false), (1, false), (2, false), (3, false), (4, true), (5, true), (0, true)] {
-                let mut w = Win { h: null_mut(), cat: null_mut(), d, page, info: info.clone(), dark, hits: vec![], hover: 0, focus: None, fonts, dib: (null_mut(), null_mut(), null_mut(), 0, 0) };
+            for (page, dark) in [(0, false), (1, false), (2, false), (3, false), (4, true), (5, true), (0, true), (9, false), (9, true)] {
+                let pick = (page == 9).then(|| { let (h, s, v) = to_hsv(0xE8B07A); Pick { id: ID_COLOR, orig: 0x8A5A2B, h, s, v, hex: None } });
+                let page = page % 9;
+                let mut w = Win { h: null_mut(), cat: null_mut(), d, page, info: info.clone(), dark, hits: vec![], hover: 0, focus: None, fonts, dib: (null_mut(), null_mut(), null_mut(), 0, 0), pick: pick.clone(), drag: 0 };
                 paint(&mut w);
                 let (pw, ph) = (w.dib.3 as u32, w.dib.4 as u32);
                 let src = std::slice::from_raw_parts(w.dib.2, (pw * ph * 4) as usize);
                 let mut pm = Pixmap::new(pw, ph).unwrap();
                 for (o, s) in pm.data_mut().chunks_exact_mut(4).zip(src.chunks_exact(4)) { o.copy_from_slice(&[s[2], s[1], s[0], 255]); }
-                pm.save_png(format!("{dir}/settings_{page}{}.png", if dark { "_dark" } else { "" })).unwrap();
+                let name = if pick.is_some() { "picker".to_string() } else { page.to_string() };
+                pm.save_png(format!("{dir}/settings_{name}{}.png", if dark { "_dark" } else { "" })).unwrap();
             }
+        }
+    }
+    #[test]
+    fn hsv_round_trip() {
+        for c in [0x000000, 0xFFFFFF, 0xE8B07A, 0x3A6EA5, 0x4CAF50, 0xFF0000, 0x00FF00, 0x0000FF, 0x7F7F7F] {
+            let (h, s, v) = to_hsv(c);
+            assert_eq!(hsv(h, s, v), c, "{c:06X}");
         }
     }
 }

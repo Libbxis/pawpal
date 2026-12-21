@@ -1,8 +1,7 @@
 //! Windows plumbing: layered windows, audio meter, password-field watch, autostart,
-//! full-screen detection, colour picker, update check, icons.
+//! full-screen detection, purr sound, update check, icons.
 //! COM objects are called through their vtables directly to avoid a COM crate.
 use std::{
-    cell::RefCell,
     ffi::c_void,
     mem::{size_of, transmute, zeroed},
     ptr::{null, null_mut},
@@ -17,6 +16,7 @@ use windows_sys::Win32::{
         CreateBitmap, CreateCompatibleDC, CreateDIBSection, DeleteObject, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO,
         BITMAPINFOHEADER, BLENDFUNCTION, DIB_RGB_COLORS, HBITMAP, HDC,
     },
+    Media::Audio::{PlaySoundW, SND_ASYNC, SND_LOOP, SND_MEMORY, SND_NODEFAULT},
     Networking::WinHttp::*,
     System::{
         ApplicationInstallationAndServicing::{ActivateActCtx, CreateActCtxW, ACTCTXW},
@@ -26,10 +26,7 @@ use windows_sys::Win32::{
     },
     UI::{
         Accessibility::{AccessibleObjectFromEvent, SetWinEventHook, HWINEVENTHOOK},
-        Controls::{
-            Dialogs::{ChooseColorW, CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW},
-            InitCommonControlsEx, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX,
-        },
+        Controls::{InitCommonControlsEx, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX},
         Shell::{SHQueryUserNotificationState, ShellExecuteW},
         WindowsAndMessaging::{
             CreateIconIndirect, DispatchMessageW, PostMessageW, WM_CLOSE, GetClassNameW, GetForegroundWindow, GetMessageW, IsIconic, IsWindowVisible, IsZoomed, MessageBoxW, TranslateMessage, UpdateLayeredWindow, EVENT_OBJECT_FOCUS,
@@ -208,21 +205,47 @@ pub fn enable_visual_styles() {
         InitCommonControlsEx(&icc);
     }
 }
-thread_local! { static CUSTOM_COLORS: RefCell<[u32; 16]> = const { RefCell::new([0xFFFFFF; 16]) }; }
-fn swap_rb(c: u32) -> u32 { ((c & 0xFF) << 16) | (c & 0xFF00) | ((c >> 16) & 0xFF) }
-pub fn pick_color(owner: HWND, init: u32) -> Option<u32> {
-    CUSTOM_COLORS.with(|cc| unsafe {
-        let mut cust = *cc.borrow();
-        let mut c: CHOOSECOLORW = zeroed();
-        c.lStructSize = size_of::<CHOOSECOLORW>() as u32;
-        c.hwndOwner = owner;
-        c.rgbResult = swap_rb(init);
-        c.lpCustColors = cust.as_mut_ptr();
-        c.Flags = CC_RGBINIT | CC_FULLOPEN;
-        let ok = ChooseColorW(&mut c) != 0;
-        *cc.borrow_mut() = cust;
-        ok.then(|| swap_rb(c.rgbResult))
+// ---------- purr ----------
+/// A one-second purr loop as a WAV file in memory (16-bit mono, 22.05 kHz), made once:
+/// rumbling noise pulsed 24 times a second, a little louder on the in-breath.
+fn purr_wav() -> &'static [u8] {
+    static WAV: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WAV.get_or_init(|| {
+        use std::f32::consts::PI;
+        let rate = 22050u32;
+        let mut pcm = Vec::with_capacity(rate as usize * 2);
+        let (mut seed, mut a, mut b) = (0x1234_5678u32, 0.0f32, 0.0f32);
+        for i in 0..rate {
+            let t = i as f32 / rate as f32;
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            let noise = seed as f32 / u32::MAX as f32 * 2.0 - 1.0;
+            a += (noise - a) * 0.1; // two low-pass steps: hiss becomes rumble
+            b += (a - b) * 0.1;
+            let pulse = (PI * 24.0 * t).sin().powi(2); // zero at both ends, so the loop has no click
+            let breath = if t < 0.45 { 1.0 } else { 0.65 };
+            let v = (b * 6.0 + (2.0 * PI * 72.0 * t).sin() * 0.2) * pulse * breath * 0.55;
+            pcm.extend_from_slice(&((v.clamp(-1.0, 1.0) * 32000.0) as i16).to_le_bytes());
+        }
+        let mut w = Vec::with_capacity(44 + pcm.len());
+        for part in [&b"RIFF"[..], &(36 + pcm.len() as u32).to_le_bytes(), b"WAVEfmt ", &16u32.to_le_bytes(), &1u16.to_le_bytes(), &1u16.to_le_bytes(),
+            &rate.to_le_bytes(), &(rate * 2).to_le_bytes(), &2u16.to_le_bytes(), &16u16.to_le_bytes(), b"data", &(pcm.len() as u32).to_le_bytes()] {
+            w.extend_from_slice(part);
+        }
+        w.extend_from_slice(&pcm);
+        w
     })
+}
+/// Start or stop the looping purr.
+pub fn purr(on: bool) {
+    unsafe {
+        if on {
+            PlaySoundW(purr_wav().as_ptr() as *const u16, null_mut(), SND_MEMORY | SND_ASYNC | SND_LOOP | SND_NODEFAULT);
+        } else {
+            PlaySoundW(null(), null_mut(), 0);
+        }
+    }
 }
 
 // ---------- update check (manual, opt-in) ----------
@@ -291,14 +314,24 @@ pub fn cleanup_update() {
     if let Ok(exe) = std::env::current_exe() { let _ = std::fs::remove_file(exe.with_file_name("pawpal.old.exe")); }
 }
 
+/// A quiet check is running or showing its question (so checks never stack up).
+static ASKING: AtomicBool = AtomicBool::new(false);
+/// The version the user said no to; quiet checks do not ask about it again.
+static DECLINED: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+
 /// Asks GitHub for the latest release of `repo` (owner/name) on a worker thread.
-/// If it is newer, offers to install it; `quiet` (the check at startup) says nothing unless there is an update.
+/// If it is newer, offers to install it; `quiet` (the automatic check) says nothing unless there is an update.
 pub fn check_update(repo: String, owner: HWND, app: HWND, quiet: bool) {
+    if quiet && ASKING.swap(true, Ordering::Relaxed) { return; }
     let (owner, app) = (owner as usize, app as usize);
     std::thread::spawn(move || unsafe {
+        check_update_now(&repo, owner as HWND, app as HWND, quiet);
+        if quiet { ASKING.store(false, Ordering::Relaxed); }
+    });
+}
+unsafe fn check_update_now(repo: &str, owner: HWND, app: HWND, quiet: bool) {
         use crate::i18n::t;
         if quiet { std::thread::sleep(std::time::Duration::from_secs(30)); }
-        let owner = owner as HWND;
         let title = wide("Pawpal");
         let say = |text: &str, style| MessageBoxW(owner, wide(text).as_ptr(), title.as_ptr(), style);
         let repo = repo.trim();
@@ -313,21 +346,27 @@ pub fn check_update(repo: String, owner: HWND, app: HWND, quiet: bool) {
             return;
         };
         match (json_str(&body, "tag_name"), json_str(&body, "html_url")) {
+            (Some(tag), _) if quiet && *DECLINED.lock().unwrap_or_else(|e| e.into_inner()) == tag => {}
             (Some(tag), Some(url)) if newer(&tag, cur) && url.starts_with("https://github.com/") => {
+                let decline = || *DECLINED.lock().unwrap_or_else(|e| e.into_inner()) = tag.clone();
                 let head = format!("Pawpal {tag} {} {cur}.", t("is available. You have"));
                 match exe_asset(&body).filter(|u| u.starts_with("https://github.com/")) {
                     Some(asset) => {
                         if say(&format!("{head}\n\n{}", t("Update now?")), MB_YESNO | MB_ICONQUESTION) == IDYES {
                             if install_update(&asset).is_some() {
-                                PostMessageW(app as HWND, WM_CLOSE, 0, 0); // the new copy waits for this one to exit
+                                PostMessageW(app, WM_CLOSE, 0, 0); // the new copy waits for this one to exit
                             } else {
                                 say(t("The update could not be installed. Pawpal is unchanged."), MB_ICONINFORMATION);
                             }
+                        } else {
+                            decline();
                         }
                     }
                     None => {
                         if say(&format!("{head}\n\n{}", t("Open the download page?")), MB_YESNO | MB_ICONQUESTION) == IDYES {
                             ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(&url).as_ptr(), null(), null(), SW_SHOWNORMAL);
+                        } else {
+                            decline();
                         }
                     }
                 }
@@ -335,7 +374,6 @@ pub fn check_update(repo: String, owner: HWND, app: HWND, quiet: bool) {
             (Some(_), _) => { if !quiet { say(&format!("{} ({cur}).", t("You have the latest version")), MB_ICONINFORMATION); } }
             _ => { if !quiet { say(t("No releases found for that repository."), MB_ICONINFORMATION); } }
         }
-    });
 }
 
 // ---------- weather (opt-in) ----------

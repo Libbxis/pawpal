@@ -29,7 +29,7 @@ pub fn coat_name(i: usize) -> &'static str {
     if i < 12 { BUILTIN[i].0 } else { ["Custom 1", "Custom 2", "Custom 3"][(i - 12).min(2)] }
 }
 
-pub const SPECIES: [&str; 5] = ["Cat", "Dog", "Fox", "Bunny", "Frog"];
+pub const SPECIES: [&str; 13] = ["Cat", "Dog", "Fox", "Bunny", "Frog", "Hamster", "Panda", "Penguin", "Red panda", "Scottish fold", "Ragdoll", "Axolotl", "Siamese"];
 pub const SIZES: [(&str, f32); 4] = [("Mini", 0.55), ("Small", 0.75), ("Normal", 1.0), ("Big", 1.35)];
 pub const OPAC: [(&str, u8); 4] = [("100%", 100), ("85%", 85), ("70%", 70), ("50%", 50)];
 pub const BREAKS: [(&str, u32); 4] = [("Off", 0), ("Every 25 min", 25), ("Every 50 min", 50), ("Every 90 min", 90)];
@@ -66,8 +66,10 @@ pub const REST_MIN: f32 = 5.0;
 pub const ID_COAT: usize = 100;
 pub const ID_BUDDY_COAT: usize = 150;
 pub const ID_SIZE: usize = 200;
-pub const ID_SPECIES: usize = 250;
-pub const ID_BUDDY_SPECIES: usize = 260;
+pub const ID_SPECIES: usize = 250; // +0..12
+pub const SP_END: usize = ID_SPECIES + 12;
+pub const ID_BUDDY_SPECIES: usize = 270; // +0..12
+pub const BSP_END: usize = ID_BUDDY_SPECIES + 12;
 pub const ID_OPAC: usize = 300;
 pub const ID_BREAK: usize = 350;
 pub const ID_THEME: usize = 360; // +0..6
@@ -88,11 +90,14 @@ pub const ID_WEATHER: usize = 510;
 pub const ID_PERCH: usize = 511;
 pub const ID_FEATHER: usize = 512;
 pub const ID_TRICKS: usize = 513;
+pub const ID_SOUND: usize = 514;
+pub const ID_AUTOUPD: usize = 515;
 pub const ID_DISMISS: usize = 600;
 pub const ID_SETTINGS: usize = 601;
 pub const ID_UPDATE: usize = 602;
 pub const ID_RESET_KB: usize = 603;
 pub const ID_POMO: usize = 604;
+pub const ID_FEED: usize = 605;
 pub const ID_COLOR: usize = 700; // +0..4 base, accent, patch, belly, eyes
 pub const ID_PAT: usize = 710; // +pattern index
 pub const ID_KBCOLOR: usize = 720; // +0..3 plate, keys, glow, mouse
@@ -106,7 +111,10 @@ pub struct Cfg {
     pub roam: bool, pub music: bool, pub hide_fs: bool, pub auto_pw: bool, pub buddy: bool,
     pub weather: bool, pub perch: bool, pub feather: bool, pub tricks: bool,
     pub x: i32, pub y: i32,
+    pub sound: bool, pub auto_update: bool,
     pub day: i32, pub today: u32, pub total: u64, pub peak: u32, pub streak: u32, pub treats: u64,
+    /// treats waiting in the bag, and how hungry the pet is (0 full .. 1 starving)
+    pub bag: u32, pub hunger: f32,
     pub update_repo: String, pub weather_city: String,
     /// Turkish (default) or English
     pub tr: bool,
@@ -119,7 +127,7 @@ impl Default for Cfg {
             kb: KB_DEFAULT, kb_theme: 0,
             seasonal: true, locked: false, privacy: false, green: false, follow: true,
             roam: true, music: true, hide_fs: true, auto_pw: true, buddy: false,
-            weather: false, perch: true, feather: true, tricks: true,
+            weather: false, perch: true, feather: true, tricks: true, sound: true, auto_update: true, bag: 3, hunger: 0.2,
             x: i32::MIN, y: i32::MIN, day: 0, today: 0, total: 0, peak: 0, streak: 0, treats: 0, update_repo: String::new(), weather_city: String::new(), tr: true,
         }
     }
@@ -173,6 +181,10 @@ impl Cfg {
                 "feather" => c.feather = b,
                 "tricks" => c.tricks = b,
                 "treats" => c.treats = n.max(0) as u64,
+                "bag" => c.bag = n.clamp(0, 999) as u32,
+                "hunger" => c.hunger = v.parse::<f32>().unwrap_or(0.2).clamp(0.0, 1.0),
+                "sound" => c.sound = b,
+                "auto_update" => c.auto_update = b,
                 "coat" => c.coat = ix(NCOATS),
                 "buddy_coat" => c.buddy_coat = ix(NCOATS),
                 "size" => c.size = ix(SIZES.len()),
@@ -228,6 +240,7 @@ impl Cfg {
             b(self.seasonal), b(self.locked), b(self.privacy), b(self.green), b(self.follow), b(self.roam), b(self.music), b(self.hide_fs),
             b(self.auto_pw), b(self.buddy), self.x, self.y, self.day, self.today, self.total, self.peak, self.streak, self.update_repo);
         s += &format!("weather_city={}\nlang={}\n", self.weather_city, if self.tr { "tr" } else { "en" });
+        s += &format!("bag={}\nhunger={:.3}\nsound={}\nauto_update={}\n", self.bag, self.hunger, b(self.sound), b(self.auto_update));
         s += &format!("buddy_species={}\nkb_theme={}\nweather={}\nperch={}\nfeather={}\ntricks={}\ntreats={}\n",
             self.buddy_species, self.kb_theme, b(self.weather), b(self.perch), b(self.feather), b(self.tricks), self.treats);
         let _ = std::fs::write(p.join("config.txt"), s);
@@ -268,6 +281,34 @@ pub fn seasonal_bits() -> u32 {
     seasonal_for(t.wMonth, t.wDay)
 }
 
+// holiday scenes on the desk
+pub const EV_NEWYEAR: u8 = 1;
+pub const EV_RAMADAN: u8 = 2;
+pub const EV_EID: u8 = 3;
+pub const EV_NATIONAL: u8 = 4; // Turkish national days: a flag on the desk
+/// First day of Ramadan (as announced in Turkey; may differ by a day elsewhere).
+const RAMADAN: [(i32, i32, i32); 11] = [
+    (2026, 2, 19), (2027, 2, 8), (2028, 1, 28), (2029, 1, 16), (2030, 1, 6), (2030, 12, 26),
+    (2031, 12, 15), (2032, 12, 4), (2033, 11, 23), (2034, 11, 12), (2035, 11, 1),
+];
+pub fn event_for(y: i32, m: i32, d: i32) -> u8 {
+    let day = days(y, m, d);
+    for &(ry, rm, rd) in &RAMADAN {
+        let start = days(ry, rm, rd);
+        if (start..start + 29).contains(&day) { return EV_RAMADAN; }
+        if (start + 29..start + 33).contains(&day) { return EV_EID; }
+    }
+    match (m, d) {
+        (12, 31) | (1, 1) => EV_NEWYEAR,
+        (4, 23) | (5, 19) | (8, 30) | (10, 29) => EV_NATIONAL,
+        _ => 0,
+    }
+}
+pub fn event_now() -> u8 {
+    let t = local();
+    event_for(t.wYear as i32, t.wMonth as i32, t.wDay as i32)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,5 +323,10 @@ mod tests {
         assert_eq!(seasonal_for(12, 20), SANTA | SCARF);
         assert_eq!(seasonal_for(10, 31), WITCH);
         assert_eq!(seasonal_for(7, 4), 0);
+        assert_eq!(event_for(2026, 12, 31), EV_NEWYEAR);
+        assert_eq!(event_for(2027, 2, 20), EV_RAMADAN);
+        assert_eq!(event_for(2027, 3, 9), EV_EID);
+        assert_eq!(event_for(2027, 10, 29), EV_NATIONAL);
+        assert_eq!(event_for(2027, 7, 4), 0);
     }
 }

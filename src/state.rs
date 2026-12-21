@@ -118,6 +118,11 @@ pub struct St {
     /// pomodoro: start of the current phase, true = focus
     pub pomo: Option<(f32, bool)>, pomo_drawn: f32,
     pub held_up: bool, pub shake_at: f32,
+    /// -1 grumpy .. 1 happy; typing lifts it, backspace storms and hunger pull it down
+    pub mood: f32,
+    /// mouse held on the head; chin rubbing builds `chin` until a big happy burst
+    pub petting: bool, pub pet_since: f32, pub chin: f32, pub chin_burst: f32,
+    pub earned_at: f32, pub event: u8,
 }
 
 pub fn rnd(x: f32) -> f32 { ((x * 12.9898).sin() * 43758.545).fract().abs() }
@@ -140,6 +145,7 @@ impl St {
             caps: false, react: (-10.0, 0), copied: -100.0, fire: 0.0, hot_since: -1.0, treat: None,
             yawn_at: -10.0, next_yawn: 30.0, trick: (-10.0, 0), next_trick: 0.0, pen_gone: -100.0,
             pomo: None, pomo_drawn: 0.0, held_up: false, shake_at: -10.0,
+            mood: 0.0, petting: false, pet_since: 0.0, chin: 0.0, chin_burst: -10.0, earned_at: -10.0, event: 0,
         }
     }
     pub fn now(&self) -> f32 { self.t0.elapsed().as_secs_f32() }
@@ -153,6 +159,34 @@ impl St {
     pub fn frown(&self, n: f32) -> bool { self.bs.iter().filter(|&&t| n - t < 2.0).count() >= 4 }
     pub fn dancing(&self, n: f32) -> bool { self.cfg.music && self.music > 0.04 && self.mode_at(n) < 2 }
     pub fn night(&self) -> bool { self.hour < 5 }
+    /// Held on the head long enough to purr.
+    pub fn purring(&self, n: f32) -> bool { self.petting && n - self.pet_since > 0.5 }
+    pub fn hungry(&self) -> bool { self.cfg.hunger > 0.7 }
+    /// Eat one treat from the bag. False when the bag is empty.
+    pub fn feed(&mut self) -> bool {
+        let n = self.now();
+        if self.cfg.bag == 0 || self.treat.is_some() { return false; }
+        self.cfg.bag -= 1;
+        self.cfg.hunger = (self.cfg.hunger - 0.5).max(0.0);
+        self.mood = (self.mood + 0.3).min(1.0);
+        self.treat = Some((n, (self.cfg.treats % 2) as u8));
+        self.stats_dirty = true;
+        self.active_until = n + 0.8;
+        true
+    }
+    /// Pointer moved while petting, in scene coordinates: rubbing under the chin builds up.
+    pub fn rub(&mut self, x: f32, y: f32, dist: f32) {
+        let n = self.now();
+        if (x - 125.0).abs() < 34.0 && (112.0..146.0).contains(&y) {
+            self.chin += dist * 0.012;
+            if self.chin > 1.0 {
+                self.chin = 0.0;
+                self.chin_burst = n;
+                self.mood = (self.mood + 0.25).min(1.0);
+            }
+        }
+        self.active_until = n + 0.5;
+    }
     pub fn morning(&self) -> bool { (6..11).contains(&self.hour) }
     pub fn trick_kind(&self, n: f32) -> u8 { if n - self.trick.0 < TRICK_LEN { self.trick.1 } else { 0 } }
     pub fn react_kind(&self, n: f32) -> u8 { if n - self.react.0 < 1.2 { self.react.1 } else { 0 } }
@@ -208,7 +242,12 @@ impl St {
     fn count(&mut self, n: f32, code: u32) {
         self.presses.push_back(n);
         while self.presses.front().is_some_and(|&t| n - t > 10.0) { self.presses.pop_front(); }
-        if code == BACKSPACE { self.bs.push_back(n); }
+        if code == BACKSPACE {
+            self.bs.push_back(n);
+            self.mood = (self.mood - 0.03).max(-1.0);
+        } else {
+            self.mood = (self.mood + 0.004).min(1.0);
+        }
         while self.bs.front().is_some_and(|&t| n - t > 2.0) { self.bs.pop_front(); }
         if self.cfg.day != self.day {
             self.cfg.streak = if self.cfg.day == self.day - 1 { self.cfg.streak + 1 } else { 1 };
@@ -217,7 +256,10 @@ impl St {
         }
         self.cfg.today += 1;
         self.cfg.total += 1;
-        if self.cfg.total % 1000 == 0 && self.treat.is_none() { self.treat = Some((n, (self.cfg.total / 1000 % 2) as u8)); }
+        if self.cfg.total % 1000 == 0 {
+            self.cfg.bag = (self.cfg.bag + 1).min(999); // a treat for the bag; you feed it when it is hungry
+            self.earned_at = n;
+        }
         let w = self.wpm(n) as u32;
         if w > self.cfg.peak { self.cfg.peak = w; }
         self.stats_dirty = true;
@@ -322,7 +364,14 @@ impl St {
             }
         }
 
-        if self.pat.is_some_and(|p0| n - p0 > PAT_LEN) { self.pat = None; self.active_until = n + 0.3; }
+        if !self.petting && self.pat.is_some_and(|p0| n - p0 > PAT_LEN) { self.pat = None; self.active_until = n + 0.3; }
+        // hunger grows while you are at the computer (about 3 active hours from full to hungry)
+        if n - self.last_in < 60.0 {
+            self.cfg.hunger = (self.cfg.hunger + dt / (4.2 * 3600.0)).min(1.0);
+            self.stats_dirty = true;
+        }
+        self.mood -= self.mood * (1.0 - (-dt / 900.0).exp());
+        if self.cfg.hunger > 0.95 { self.mood = self.mood.min(-0.5); }
 
         // typing streak fire: builds after a few seconds above 80 WPM, fades when you slow down
         if self.wpm(n) > 80.0 {
@@ -501,7 +550,8 @@ impl St {
         }
         let anim = n - self.twitch.0 < 0.3 || n - self.flick < 0.6 || n - self.alert < 1.5 || wake < 1.3 || tr != 0 || react != 0
             || n - self.yawn_at < 1.5 || self.treat.is_some() || self.fire > 0.0 || self.pen(n).is_some_and(|p| p > 0.0)
-            || n - self.shake_at < 1.0 || self.held_up || (self.cfg.kb_theme == THEME_RGB && n < self.active_until + 2.0);
+            || n - self.shake_at < 1.0 || self.held_up || self.petting || n - self.chin_burst < 1.2 || n - self.earned_at < 1.6
+            || (self.event == EV_NEWYEAR && (n % 12.0) < 2.6) || (self.hungry() && n % 10.0 < 3.3) || (self.cfg.kb_theme == THEME_RGB && n < self.active_until + 2.0);
         let fast_desk = n < self.active_until || moving || self.pat.is_some() || anim || (mode < 2 && self.blink_at - n < 0.3);
         let dance = self.dancing(n);
         // while away, the desk redraws only for input (keys, mouse) or on the frame the pet leaves
@@ -580,8 +630,10 @@ mod tests {
         s.key(CAPS, true); s.key(CAPS, true); // auto-repeat must not toggle twice
         assert!(s.caps);
         s.cfg.total = 999;
+        let bag = s.cfg.bag;
         s.key(0x20, true); s.key(0x20, false);
-        assert!(s.treat.is_some());
+        assert_eq!(s.cfg.bag, bag + 1);
+        assert!(s.feed() && s.treat.is_some() && s.cfg.bag == bag);
     }
     #[test]
     fn pat_ends_by_itself() {
@@ -592,6 +644,21 @@ mod tests {
         s.pat = Some(s.now() - PAT_LEN - 0.1);
         s.step();
         assert!(s.pat.is_none());
+    }
+    #[test]
+    fn mood_and_petting() {
+        let mut s = St::new(Cfg::default());
+        for _ in 0..30 { s.key(BACKSPACE, true); s.key(BACKSPACE, false); }
+        assert!(s.mood < -0.4);
+        s.cfg.bag = 0;
+        assert!(!s.feed());
+        s.petting = true;
+        s.pet_since = s.now() - 1.0;
+        s.pat = Some(s.now() - 10.0);
+        s.step();
+        assert!(s.pat.is_some() && s.purring(s.now())); // held: does not run out
+        for _ in 0..40 { s.rub(125.0, 128.0, 4.0); }
+        assert!(s.now() - s.chin_burst < 1.0);
     }
     #[test]
     fn pomodoro_cycles() {
