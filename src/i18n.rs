@@ -88,6 +88,7 @@ const TABLE: &[(&str, &str)] = &[
     ("This animal always wears its own colours.", "Bu hayvanın renkleri sabittir."),
     ("Purr sound", "Mırlama sesi"), ("Purrs while you hold its head", "Başını tutunca mırlar"),
     ("Automatic update checks", "Otomatik güncelleme denetimi"), ("Looks for a new version every 6 hours", "6 saatte bir yeni sürüme bakar"),
+    ("It plays when you rest.", "Sen dinlenirken oynar."), ("Treats", "Ödül"), ("Lock", "Kilit"), ("Privacy", "Gizlilik"),
     ("Toys", "Oyuncaklar"), ("Ball", "Top"), ("Yarn", "Yün yumağı"), ("Put toys away", "Oyuncakları kaldır"),
     ("Pick a colour", "Renk seç"), ("New", "Yeni"), ("Current", "Şimdiki"), ("Apply", "Uygula"), ("Cancel", "Vazgeç"),
     ("Hold its head to pet it longer. Rub under the chin.", "Daha uzun sevmek için başını tut. Çenesinin altını kaşı."),

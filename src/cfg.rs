@@ -108,6 +108,8 @@ pub const ID_QUIT: usize = 799;
 #[derive(Clone)]
 pub struct Cfg {
     pub species: usize, pub coat: usize, pub buddy_species: usize, pub buddy_coat: usize, pub size: usize, pub opac: usize, pub brk: usize,
+    /// each animal's own coat, for the pet and for the friend; `coat` / `buddy_coat` are the current animal's
+    pub coats: [usize; 13], pub buddy_coats: [usize; 13],
     pub outfit: u32, pub custom: [Coat; 3], pub kb: [u32; 4], pub kb_theme: usize,
     pub seasonal: bool, pub locked: bool, pub privacy: bool, pub green: bool, pub follow: bool,
     pub roam: bool, pub music: bool, pub hide_fs: bool, pub auto_pw: bool, pub buddy: bool,
@@ -125,7 +127,7 @@ pub struct Cfg {
 impl Default for Cfg {
     fn default() -> Cfg {
         Cfg {
-            species: 0, coat: 0, buddy_species: 0, buddy_coat: 10, size: 2, opac: 0, brk: 2, outfit: 0, custom: [BUILTIN[0].1; 3],
+            species: 0, coat: 0, buddy_species: 0, buddy_coat: 10, coats: DEFAULT_COATS, buddy_coats: BUDDY_COATS, size: 2, opac: 0, brk: 2, outfit: 0, custom: [BUILTIN[0].1; 3],
             kb: KB_DEFAULT, kb_theme: 0,
             seasonal: true, locked: false, privacy: false, green: false, follow: true,
             roam: true, music: true, hide_fs: true, auto_pw: true, buddy: false,
@@ -135,6 +137,10 @@ impl Default for Cfg {
     }
 }
 
+/// Starting coat of each animal: orange cat, brown dog, orange fox, cream bunny (the others wear their own colours).
+const DEFAULT_COATS: [usize; 13] = [0, 1, 0, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+const BUDDY_COATS: [usize; 13] = [10, 5, 0, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+
 pub fn theme_name(i: usize) -> &'static str { if i < KB_THEMES.len() { KB_THEMES[i].0 } else { "Custom" } }
 
 impl Cfg {
@@ -143,11 +149,27 @@ impl Cfg {
     pub fn coat_at(&self, i: usize) -> Coat {
         if i < 12 { BUILTIN[i].1 } else { self.custom[(i - 12).min(2)] }
     }
-    /// Editing a built-in coat copies it into Custom 1 first.
+    /// The coat animal `sp` wears as the pet, and as the friend.
+    pub fn coat_of(&self, sp: usize) -> usize { if sp == self.species { self.coat } else { self.coats[sp] } }
+    pub fn buddy_coat_of(&self, sp: usize) -> usize { if sp == self.buddy_species { self.buddy_coat } else { self.buddy_coats[sp] } }
+    /// Switch animal: the old one keeps its coat, the new one gets back its own.
+    pub fn set_species(&mut self, sp: usize) {
+        self.coats[self.species] = self.coat;
+        self.species = sp;
+        self.coat = self.coats[sp];
+    }
+    pub fn set_buddy_species(&mut self, sp: usize) {
+        self.buddy_coats[self.buddy_species] = self.buddy_coat;
+        self.buddy_species = sp;
+        self.buddy_coat = self.buddy_coats[sp];
+    }
+    /// Editing a built-in coat copies it into a custom slot first: one no other animal wears, if there is one.
     pub fn ensure_custom(&mut self) {
         if self.coat < 12 {
-            self.custom[0] = BUILTIN[self.coat].1;
-            self.coat = 12;
+            let used = |i: usize| (0..13).any(|sp| sp != self.species && self.coat_of(sp) == i) || self.buddy_coat == i;
+            let slot = (0..3).find(|&k| !used(12 + k)).unwrap_or(0);
+            self.custom[slot] = BUILTIN[self.coat].1;
+            self.coat = 12 + slot;
         }
     }
     pub fn stats_text(&self, day: i32) -> String {
@@ -165,8 +187,11 @@ impl Cfg {
         std::path::PathBuf::from(std::env::var("APPDATA").unwrap_or_else(|_| ".".into())).join("Pawpal")
     }
     pub fn load() -> Cfg {
+        std::fs::read_to_string(Self::path().join("config.txt")).map_or_else(|_| Cfg::default(), |s| Cfg::parse(&s))
+    }
+    pub fn parse(s: &str) -> Cfg {
         let mut c = Cfg::default();
-        let Ok(s) = std::fs::read_to_string(Self::path().join("config.txt")) else { return c };
+        let mut per_animal = false;
         for l in s.lines() {
             let Some((k, v)) = l.split_once('=') else { continue };
             let (k, v) = (k.trim(), v.trim());
@@ -188,6 +213,12 @@ impl Cfg {
                 "sound" => c.sound = b,
                 "auto_update" => c.auto_update = b,
                 "coat" => c.coat = ix(NCOATS),
+                "coats" | "buddy_coats" => {
+                    let v = nums();
+                    let a = if k == "coats" { &mut c.coats } else { &mut c.buddy_coats };
+                    for (o, x) in a.iter_mut().zip(v) { *o = (x as usize).min(NCOATS - 1); }
+                    per_animal = true;
+                }
                 "buddy_coat" => c.buddy_coat = ix(NCOATS),
                 "size" => c.size = ix(SIZES.len()),
                 "opacity" => c.opac = ix(OPAC.len()),
@@ -224,12 +255,26 @@ impl Cfg {
                 _ => {}
             }
         }
+        if per_animal {
+            c.coat = c.coats[c.species];
+            c.buddy_coat = c.buddy_coats[c.buddy_species];
+        } else {
+            // config from before 0.6: the one coat belongs to the current animal
+            c.coats[c.species] = c.coat;
+            c.buddy_coats[c.buddy_species] = c.buddy_coat;
+        }
         c
     }
     pub fn save(&self) {
         let p = Self::path();
         let _ = std::fs::create_dir_all(&p);
+        // write a temp file, then swap it in: a crash or force close mid-write never leaves a half file
+        let tmp = p.join("config.tmp");
+        if std::fs::write(&tmp, self.text()).is_ok() { let _ = std::fs::rename(&tmp, p.join("config.txt")); }
+    }
+    pub fn text(&self) -> String {
         let b = |v: bool| v as u8;
+        let list = |f: &dyn Fn(usize) -> usize| (0..13).map(|i| f(i).to_string()).collect::<Vec<_>>().join(",");
         let mut s = format!(
             "species={}\ncoat={}\nbuddy_coat={}\nsize={}\nopacity={}\nbreak={}\noutfit={}\nkb={},{},{},{}\n",
             self.species, self.coat, self.buddy_coat, self.size, self.opac, self.brk, self.outfit, self.kb[0], self.kb[1], self.kb[2], self.kb[3]);
@@ -245,9 +290,8 @@ impl Cfg {
         s += &format!("bag={}\nhunger={:.3}\nsound={}\nauto_update={}\n", self.bag, self.hunger, b(self.sound), b(self.auto_update));
         s += &format!("buddy_species={}\nkb_theme={}\nweather={}\nperch={}\nfeather={}\ntricks={}\ntreats={}\n",
             self.buddy_species, self.kb_theme, b(self.weather), b(self.perch), b(self.feather), b(self.tricks), self.treats);
-        // write a temp file, then swap it in: a crash or force close mid-write never leaves a half file
-        let tmp = p.join("config.tmp");
-        if std::fs::write(&tmp, s).is_ok() { let _ = std::fs::rename(&tmp, p.join("config.txt")); }
+        s += &format!("coats={}\nbuddy_coats={}\n", list(&|i| self.coat_of(i)), list(&|i| self.buddy_coat_of(i)));
+        s
     }
 }
 
@@ -316,6 +360,25 @@ pub fn event_now() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn each_animal_keeps_its_coat() {
+        let mut c = Cfg::default();
+        c.coat = 5; // black cat
+        c.set_species(1);
+        assert_eq!(c.coat, 1); // the dog still has its brown coat
+        c.coat = 6;
+        c.set_species(0);
+        assert_eq!(c.coat, 5);
+        let back = Cfg::parse(&c.text());
+        assert_eq!((back.species, back.coat, back.coats[1]), (0, 5, 6));
+        // an old config with one coat gives it to the current animal only
+        let old = Cfg::parse("species=1\ncoat=7\n");
+        assert_eq!((old.coat, old.coats[0], old.coats[1]), (7, 0, 7));
+        // editing a built-in coat never takes a custom slot another animal wears
+        c.coats[1] = 12;
+        c.ensure_custom();
+        assert_eq!(c.coat, 13);
+    }
     #[test]
     fn day_numbers() {
         assert_eq!(days(1970, 1, 1), 0);

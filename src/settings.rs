@@ -21,7 +21,7 @@ use windows_sys::Win32::{
 };
 
 const CW: f32 = 780.0; // client size, logical px
-const CH: f32 = 560.0;
+const CH: f32 = 616.0;
 const SIDE: f32 = 210.0;
 const X0: f32 = SIDE + 28.0; // content left
 const CWID: f32 = CW - X0 - 28.0; // content width
@@ -45,15 +45,15 @@ const TOGGLES: [(usize, &str, &str); 14] = [
 ];
 
 #[derive(Clone, Copy)]
-struct Pal { bg: u32, side: u32, card: u32, line: u32, text: u32, sub: u32, acc: u32, acc_text: u32, hover: u32 }
-const LIGHT: Pal = Pal { bg: 0xF6F6F8, side: 0xEDEDF1, card: 0xFFFFFF, line: 0xE2E2E8, text: 0x1C1C1F, sub: 0x6E6E76, acc: 0xEE7B3A, acc_text: 0xFFFFFF, hover: 0xF0F0F4 };
-const DARK: Pal = Pal { bg: 0x1D1E21, side: 0x17181A, card: 0x28292D, line: 0x36373C, text: 0xF1F1F4, sub: 0x9C9CA4, acc: 0xF08A4B, acc_text: 0x1D1E21, hover: 0x313237 };
+pub(crate) struct Pal { pub bg: u32, pub side: u32, pub card: u32, pub line: u32, pub text: u32, pub sub: u32, pub acc: u32, pub acc_text: u32, pub hover: u32 }
+pub(crate) const LIGHT: Pal = Pal { bg: 0xF6F6F8, side: 0xEDEDF1, card: 0xFFFFFF, line: 0xE2E2E8, text: 0x1C1C1F, sub: 0x6E6E76, acc: 0xEE7B3A, acc_text: 0xFFFFFF, hover: 0xF0F0F4 };
+pub(crate) const DARK: Pal = Pal { bg: 0x1D1E21, side: 0x17181A, card: 0x28292D, line: 0x36373C, text: 0xF1F1F4, sub: 0x9C9CA4, acc: 0xF08A4B, acc_text: 0x1D1E21, hover: 0x313237 };
 
 /// What the window shows; set by `sync`.
 #[derive(Clone)]
-pub struct Info { pub cfg: Cfg, pub autostart: bool, pub pomo: Option<(bool, f32)>, pub day: i32 }
+pub struct Info { pub cfg: Cfg, pub autostart: bool, pub pomo: Option<(bool, f32)>, pub day: i32, pub toy: Option<u8>, pub brk: bool }
 
-struct Txt { r: (f32, f32, f32, f32), s: String, c: u32, f: usize, fmt: u32 }
+pub(crate) struct Txt { r: (f32, f32, f32, f32), s: String, c: u32, f: usize, fmt: u32 }
 struct Win {
     h: HWND, cat: HWND, d: f32, page: usize, info: Info, dark: bool,
     hits: Vec<((f32, f32, f32, f32), usize)>, hover: usize, focus: Option<usize>,
@@ -128,7 +128,7 @@ pub fn take_picked() -> Option<u32> { PICKED.with(|p| p.take()) }
 pub fn hwnd() -> HWND { WIN.with(|w| w.borrow().as_ref().map_or(null_mut(), |w| w.h)) }
 fn with<R>(f: impl FnOnce(&mut Win) -> R) -> Option<R> { WIN.with(|w| w.try_borrow_mut().ok()?.as_mut().map(f)) }
 
-unsafe fn font(px: f32, weight: i32) -> HFONT {
+pub(crate) unsafe fn font(px: f32, weight: i32) -> HFONT {
     CreateFontW(-(px.round() as i32), 0, 0, 0, weight, 0, 0, 0, DEFAULT_CHARSET as u32, OUT_DEFAULT_PRECIS as u32, CLIP_DEFAULT_PRECIS as u32,
         CLEARTYPE_QUALITY as u32, (DEFAULT_PITCH | FF_SWISS) as u32, wide("Segoe UI").as_ptr())
 }
@@ -194,17 +194,17 @@ pub fn tick(pomo: Option<(bool, f32)>) {
 }
 
 // ---------- painting ----------
-struct Ui<'a> {
-    pm: Pixmap, t: Transform, p: Pal, texts: Vec<Txt>, hits: Vec<((f32, f32, f32, f32), usize)>, hover: usize, dc: HDC, fonts: &'a [HFONT; 5], d: f32,
+pub(crate) struct Ui<'a> {
+    pub pm: Pixmap, pub t: Transform, pub p: Pal, pub texts: Vec<Txt>, pub hits: Vec<((f32, f32, f32, f32), usize)>, pub hover: usize, pub dc: HDC, pub fonts: &'a [HFONT; 5], pub d: f32,
 }
-const LEFT: u32 = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-const CENTER: u32 = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-const WM_MOUSELEAVE: u32 = 0x02A3;
+pub(crate) const LEFT: u32 = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+pub(crate) const CENTER: u32 = DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
+pub(crate) const WM_MOUSELEAVE: u32 = 0x02A3;
 
 impl Ui<'_> {
     /// Text is translated here, so callers pass the English words.
-    fn text(&mut self, x: f32, y: f32, w: f32, h: f32, s: &str, c: u32, f: usize, fmt: u32) { self.texts.push(Txt { r: (x, y, w, h), s: t(s).into(), c, f, fmt }); }
-    fn tw(&self, s: &str, f: usize) -> f32 {
+    pub(crate) fn text(&mut self, x: f32, y: f32, w: f32, h: f32, s: &str, c: u32, f: usize, fmt: u32) { self.texts.push(Txt { r: (x, y, w, h), s: t(s).into(), c, f, fmt }); }
+    pub(crate) fn tw(&self, s: &str, f: usize) -> f32 {
         unsafe {
             SelectObject(self.dc, self.fonts[f]);
             let w = wide(t(s));
@@ -213,16 +213,16 @@ impl Ui<'_> {
             sz.cx as f32 / self.d
         }
     }
-    fn hit(&mut self, x: f32, y: f32, w: f32, h: f32, id: usize) -> bool { self.hits.push(((x, y, w, h), id)); self.hover == id }
-    fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) { fill(&mut self.pm, self.t, rr(x, y, w, h, r), c, 255); }
-    fn card(&mut self, x: f32, y: f32, w: f32, h: f32) {
+    pub(crate) fn hit(&mut self, x: f32, y: f32, w: f32, h: f32, id: usize) -> bool { self.hits.push(((x, y, w, h), id)); self.hover == id }
+    pub(crate) fn rect(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32, c: u32) { fill(&mut self.pm, self.t, rr(x, y, w, h, r), c, 255); }
+    pub(crate) fn card(&mut self, x: f32, y: f32, w: f32, h: f32) {
         let (card, line) = (self.p.card, self.p.line);
         fill(&mut self.pm, self.t, rr(x, y + 1.0, w, h, 12.0), 0x000000, 10);
         self.rect(x, y, w, h, 12.0, card);
         strk(&mut self.pm, self.t, rr(x + 0.5, y + 0.5, w - 1.0, h - 1.0, 12.0), 1.0, line, 255);
     }
-    fn section(&mut self, y: f32, s: &str) { let c = self.p.sub; self.text(X0, y, CWID, 18.0, s, c, 2, LEFT); }
-    fn chip(&mut self, x: f32, y: f32, s: &str, on: bool, id: usize) -> f32 {
+    pub(crate) fn section(&mut self, y: f32, s: &str) { let c = self.p.sub; self.text(X0, y, CWID, 18.0, s, c, 2, LEFT); }
+    pub(crate) fn chip(&mut self, x: f32, y: f32, s: &str, on: bool, id: usize) -> f32 {
         let w = self.tw(s, 0) + 30.0;
         let hov = self.hit(x, y, w, 32.0, id);
         let p = self.p;
@@ -235,7 +235,7 @@ impl Ui<'_> {
         self.text(x, y, w, 32.0, s, if on { p.acc_text } else { p.text }, 0, CENTER);
         w
     }
-    fn chips(&mut self, y0: f32, items: &[(String, bool, usize)]) {
+    pub(crate) fn chips(&mut self, y0: f32, items: &[(String, bool, usize)]) {
         let (mut x, mut y) = (X0, y0);
         for (s, on, id) in items {
             if x + self.tw(s, 0) + 30.0 > X0 + CWID { x = X0; y += 40.0; }
@@ -243,7 +243,7 @@ impl Ui<'_> {
         }
     }
     /// Segmented control: equal parts on a sunken track.
-    fn seg(&mut self, x: f32, y: f32, w: f32, items: &[&str], sel: usize, id0: usize) {
+    pub(crate) fn seg(&mut self, x: f32, y: f32, w: f32, items: &[&str], sel: usize, id0: usize) {
         let p = self.p;
         self.rect(x, y, w, 34.0, 10.0, mix(p.bg, p.line, 0.6));
         let iw = (w - 6.0) / items.len() as f32;
@@ -259,14 +259,14 @@ impl Ui<'_> {
             self.text(ix, y, iw, 34.0, s, if i == sel { p.text } else { p.sub }, if i == sel { 2 } else { 0 }, CENTER);
         }
     }
-    fn switch(&mut self, x: f32, y: f32, on: bool) {
+    pub(crate) fn switch(&mut self, x: f32, y: f32, on: bool) {
         let p = self.p;
         self.rect(x, y, 40.0, 22.0, 11.0, if on { p.acc } else { mix(p.line, p.sub, 0.35) });
         let kx = if on { x + 29.0 } else { x + 11.0 };
         fill(&mut self.pm, self.t, oval(kx, y + 12.0, 8.5, 8.5), 0x000000, 30);
         fill(&mut self.pm, self.t, oval(kx, y + 11.0, 8.5, 8.5), 0xFFFFFF, 255);
     }
-    fn toggle(&mut self, x: f32, y: f32, w: f32, title: &str, desc: &str, on: bool, id: usize) {
+    pub(crate) fn toggle(&mut self, x: f32, y: f32, w: f32, title: &str, desc: &str, on: bool, id: usize) {
         let hov = self.hit(x, y, w, 56.0, id);
         let p = self.p;
         if hov { self.rect(x + 4.0, y + 4.0, w - 8.0, 48.0, 8.0, p.hover); }
@@ -274,7 +274,7 @@ impl Ui<'_> {
         self.text(x + 16.0, y + 28.0, w - 80.0, 18.0, desc, p.sub, 1, LEFT);
         self.switch(x + w - 56.0, y + 17.0, on);
     }
-    fn button(&mut self, x: f32, y: f32, w: f32, s: &str, primary: bool, id: usize) {
+    pub(crate) fn button(&mut self, x: f32, y: f32, w: f32, s: &str, primary: bool, id: usize) {
         let hov = self.hit(x, y, w, 36.0, id);
         let p = self.p;
         if primary {
@@ -286,7 +286,7 @@ impl Ui<'_> {
         self.text(x, y, w, 36.0, s, if primary { p.acc_text } else { p.text }, 2, CENTER);
     }
     /// Round colour swatch: two colours split diagonally; ring when selected.
-    fn swatch(&mut self, cx: f32, cy: f32, r: f32, a: u32, b: u32, on: bool, id: usize) {
+    pub(crate) fn swatch(&mut self, cx: f32, cy: f32, r: f32, a: u32, b: u32, on: bool, id: usize) {
         let hov = self.hit(cx - r - 3.0, cy - r - 3.0, 2.0 * r + 6.0, 2.0 * r + 6.0, id);
         let p = self.p;
         if on || hov { strk(&mut self.pm, self.t, oval(cx, cy, r + 4.0, r + 4.0), 2.2, if on { p.acc } else { p.line }, 255); }
@@ -298,24 +298,24 @@ impl Ui<'_> {
         }
         strk(&mut self.pm, self.t, oval(cx, cy, r, r), 1.0, 0x000000, 28);
     }
-    fn tile(&mut self, x: f32, y: f32, w: f32, h: f32, on: bool, id: usize) {
+    pub(crate) fn tile(&mut self, x: f32, y: f32, w: f32, h: f32, on: bool, id: usize) {
         let hov = self.hit(x, y, w, h, id);
         let p = self.p;
         self.rect(x, y, w, h, 12.0, if on { mix(p.card, p.acc, 0.10) } else if hov { p.hover } else { p.card });
         strk(&mut self.pm, self.t, rr(x + 0.75, y + 0.75, w - 1.5, h - 1.5, 12.0), if on { 2.0 } else { 1.0 }, if on { p.acc } else { p.line }, 255);
     }
     /// Rounded rectangle filled with a gradient between two colours (top-left to bottom-right along a, b).
-    fn grad(&mut self, r: (f32, f32, f32, f32), rad: f32, a: (f32, f32), b: (f32, f32), stops: Vec<GradientStop>) {
+    pub(crate) fn grad(&mut self, r: (f32, f32, f32, f32), rad: f32, a: (f32, f32), b: (f32, f32), stops: Vec<GradientStop>) {
         let Some(sh) = LinearGradient::new(Point::from_xy(a.0, a.1), Point::from_xy(b.0, b.1), stops, SpreadMode::Pad, Transform::identity()) else { return };
         let paint = Paint { shader: sh, anti_alias: true, ..Default::default() };
         if let Some(p) = rr(r.0, r.1, r.2, r.3, rad).finish() { self.pm.fill_path(&p, &paint, FillRule::Winding, self.t, None); }
     }
-    fn img(&mut self, pm: &Pixmap, x: f32, y: f32) {
+    pub(crate) fn img(&mut self, pm: &Pixmap, x: f32, y: f32) {
         self.pm.draw_pixmap((x * self.d) as i32, (y * self.d) as i32, pm.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
     }
 }
 
-fn coat_pair(cfg: &Cfg, i: usize) -> (u32, u32) {
+pub(crate) fn coat_pair(cfg: &Cfg, i: usize) -> (u32, u32) {
     let c = cfg.coat_at(i);
     let b = match c.pat { crate::draw::Pat::Solid => c.base, crate::draw::Pat::Tux | crate::draw::Pat::Calico => if c.pat == crate::draw::Pat::Tux { c.belly } else { c.accent }, _ => c.accent };
     (c.base, if b == NONE { c.base } else { b })
@@ -422,7 +422,7 @@ fn paint(w: &mut Win) {
             u.text(56.0, y, 130.0, 36.0, name, p.text, if on { 2 } else { 0 }, LEFT);
         }
         // live preview
-        let (px, py, pww, phh) = (12.0, 350.0, SIDE - 24.0, 194.0);
+        let (px, py, pww, phh) = (12.0, CH - 210.0, SIDE - 24.0, 194.0);
         u.rect(px, py, pww, phh, 14.0, mix(p.card, p.acc, 0.08));
         let pv = preview(&info, pww - 16.0, phh - 34.0, d);
         let (iw, ih) = (pv.width() as f32 / d, pv.height() as f32 / d);
@@ -440,7 +440,7 @@ fn paint(w: &mut Win) {
                 for (i, sp) in SPECIES.iter().enumerate() {
                     let (x, y) = (X0 + (i % 7) as f32 * pitch, 88.0 + (i / 7) as f32 * 86.0);
                     u.tile(x, y, pitch - 6.0, 80.0, c.species == i, ID_SPECIES + i);
-                    let ic = render_icon(c, i, c.coat, (44.0 * d) as u32);
+                    let ic = render_icon(c, i, c.coat_of(i), (44.0 * d) as u32);
                     u.img(&ic, x + (pitch - 50.0) / 2.0, y + 6.0);
                     u.text(x, y + 54.0, pitch - 6.0, 20.0, sp, p.text, 1, CENTER);
                 }
@@ -455,7 +455,7 @@ fn paint(w: &mut Win) {
                     u.text(X0, 292.0, CWID, 20.0, "This animal always wears its own colours.", p.sub, 0, LEFT);
                 }
                 // care: hunger and the treat bag
-                u.card(X0, 330.0, CWID, 66.0);
+                u.card(X0, 330.0, CWID, 118.0);
                 u.text(X0 + 16.0, 338.0, 120.0, 22.0, "Hunger", p.text, 2, LEFT);
                 u.rect(X0 + 16.0, 368.0, 200.0, 8.0, 4.0, p.line);
                 let hc = if c.hunger < 0.4 { 0x4CAF50 } else if c.hunger < 0.7 { 0xF5A623 } else { 0xE4572E };
@@ -463,20 +463,28 @@ fn paint(w: &mut Win) {
                 u.text(X0 + 236.0, 338.0, 150.0, 22.0, &format!("{}: {}", t("Treats in the bag"), c.bag), p.text, 0, LEFT);
                 u.text(X0 + 236.0, 360.0, 150.0, 20.0, "One every 1000 keys", p.sub, 1, LEFT);
                 u.button(X0 + CWID - 16.0 - 100.0, 345.0, 100.0, "Feed", c.bag > 0 && c.hunger > 0.3, ID_FEED);
-                u.card(X0, 408.0, CWID, 56.0);
-                u.toggle(X0, 408.0, CWID, "Second pet", "A small friend sits next to the desk. It naps while you type.", c.buddy, ID_BUDDY);
+                // toys: click again to put it away
+                u.rect(X0 + 16.0, 397.0, CWID - 32.0, 1.0, 0.0, p.line);
+                u.text(X0 + 16.0, 406.0, 110.0, 32.0, "Toys", p.text, 2, LEFT);
+                let mut tx = X0 + 120.0;
+                for (k, name) in ["Ball", "Yarn"].iter().enumerate() {
+                    tx += u.chip(tx, 406.0, name, info.toy == Some(k as u8), ID_TOY + k) + 8.0;
+                }
+                u.text(tx + 6.0, 406.0, X0 + CWID - tx - 22.0, 32.0, "It plays when you rest.", p.sub, 1, LEFT);
+                u.card(X0, 460.0, CWID, 56.0);
+                u.toggle(X0, 460.0, CWID, "Second pet", "A small friend sits next to the desk. It naps while you type.", c.buddy, ID_BUDDY);
                 if c.buddy {
                     let pitch = CWID / 13.0;
                     for i in 0..SPECIES.len() {
                         let x = X0 + i as f32 * pitch;
-                        u.tile(x, 474.0, pitch - 4.0, 42.0, c.buddy_species == i, ID_BUDDY_SPECIES + i);
-                        let ic = render_icon(c, i, c.buddy_coat, (32.0 * d) as u32);
-                        u.img(&ic, x + (pitch - 36.0) / 2.0, 479.0);
+                        u.tile(x, 526.0, pitch - 4.0, 42.0, c.buddy_species == i, ID_BUDDY_SPECIES + i);
+                        let ic = render_icon(c, i, c.buddy_coat_of(i), (32.0 * d) as u32);
+                        u.img(&ic, x + (pitch - 36.0) / 2.0, 531.0);
                     }
                     if own_coat(c.buddy_species) {
                         for i in 0..NCOATS {
                             let (a, b) = coat_pair(c, i);
-                            u.swatch(X0 + 13.0 + i as f32 * 34.5, 538.0, 9.0, a, b, c.buddy_coat == i, ID_BUDDY_COAT + i);
+                            u.swatch(X0 + 13.0 + i as f32 * 34.5, 590.0, 9.0, a, b, c.buddy_coat == i, ID_BUDDY_COAT + i);
                         }
                     }
                 }
@@ -704,7 +712,7 @@ unsafe fn pick_apply(h: HWND, r: Option<(usize, u32)>) {
 }
 
 /// Pixels to the DIB, then text with GDI on top.
-unsafe fn to_dib(u: &Ui, dc: HDC, bits: *mut u8, pw: i32, ph: i32, d: f32) {
+pub(crate) unsafe fn to_dib(u: &Ui, dc: HDC, bits: *mut u8, pw: i32, ph: i32, d: f32) {
     let dst = std::slice::from_raw_parts_mut(bits, (pw * ph * 4) as usize);
     for (o, s) in dst.chunks_exact_mut(4).zip(u.pm.data().chunks_exact(4)) {
         o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = 255;
@@ -875,7 +883,7 @@ mod tests {
             cfg.total = 48_210;
             cfg.peak = 96;
             cfg.treats = 48;
-            let info = Info { cfg, autostart: true, pomo: Some((true, 0.62)), day: today() };
+            let info = Info { cfg, autostart: true, pomo: Some((true, 0.62)), day: today(), toy: Some(1), brk: false };
             for (page, dark) in [(0, false), (1, false), (2, false), (3, false), (4, true), (5, true), (0, true), (9, false), (9, true)] {
                 let pick = (page == 9).then(|| { let (h, s, v) = to_hsv(0xE8B07A); Pick { id: ID_COLOR, orig: 0x8A5A2B, h, s, v, hex: None } });
                 let page = page % 9;

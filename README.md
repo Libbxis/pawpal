@@ -23,7 +23,9 @@ Pawpal checks this page for new versions when it starts and offers to update its
 - 12 coats plus custom colours with a built-in colour picker; outfits and seasonal hats
 - Moods: happy after a good session, grumpy after a backspace storm; hold its head to pet it and hear it purr, rub under the chin
 - Care: it gets hungry; earn a treat every 1,000 keys and feed it from the menu or settings
-- Toys: give it a ball or yarn from the menu; it bats it around, and you can kick it too
+- Toys: give it a ball or yarn from the menu or settings; it bats it around, and you can kick it too
+- Every animal keeps its own colours
+- Right-click menu: pick an animal, coat and outfit, feed, play and more from one card
 - Holidays: New Year fireworks, a Ramadan lantern, sweets at Eid, a flag on Turkish national days
 - Checks for updates by itself every 6 hours (can be turned off)
 - Keys light up on a 60% keyboard by physical position, in any keyboard layout

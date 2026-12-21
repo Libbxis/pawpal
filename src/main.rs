@@ -8,13 +8,13 @@
 mod cfg;
 mod draw;
 mod i18n;
+mod menu;
 mod settings;
 mod state;
 mod sys;
 
 use cfg::*;
 use draw::*;
-use i18n::t;
 use state::*;
 use std::{
     cell::RefCell,
@@ -223,7 +223,10 @@ impl App {
         }
     }
     fn info(&self) -> settings::Info {
-        settings::Info { cfg: self.st.cfg.clone(), autostart: self.autostart, pomo: self.st.pomo_left(self.st.now()), day: self.st.day }
+        settings::Info {
+            cfg: self.st.cfg.clone(), autostart: self.autostart, pomo: self.st.pomo_left(self.st.now()), day: self.st.day,
+            toy: self.st.toy.map(|t| t.kind), brk: self.st.brk_show,
+        }
     }
     /// Once a second: date, season, full-screen check, geometry, tray tooltip.
     fn sys_tick(&mut self, n: f32) {
@@ -340,52 +343,17 @@ unsafe extern "system" fn mouse_hook(code: i32, wp: WPARAM, lp: LPARAM) -> LRESU
     CallNextHookEx(null_mut(), code, wp, lp)
 }
 
-unsafe fn add(m: HMENU, id: usize, text: &str, checked: bool) {
-    AppendMenuW(m, MF_STRING | if checked { MF_CHECKED } else { 0 }, id, wide(text).as_ptr());
-}
-
+/// The right-click menu (pet and tray icon).
 unsafe fn menu(h: HWND) {
-    // no borrow held while the menu's modal loop runs
-    let Some((c, brk, pomo, toy)) = with(|a| (a.st.cfg.clone(), a.st.brk_show, a.st.pomo.is_some(), a.st.toy.map(|t| t.kind))) else { return };
-    let m = CreatePopupMenu();
-    let sub = |title: &str, items: Vec<(usize, String, bool)>| {
-        let s = CreatePopupMenu();
-        for (id, t, on) in items { add(s, id, &t, on); }
-        AppendMenuW(m, MF_POPUP, s as usize, wide(title).as_ptr());
-    };
-    add(m, ID_SETTINGS, t("Settings…"), false);
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    sub(t("Animal"), SPECIES.iter().enumerate().map(|(i, s)| (ID_SPECIES + i, t(s).to_string(), c.species == i)).collect());
-    if own_coat(c.species) {
-        sub(t("Coat"), (0..NCOATS).map(|i| (ID_COAT + i, t(coat_name(i)).to_string(), c.coat == i)).collect());
-    }
-    let mut outfit: Vec<_> = OUTFITS.iter().enumerate().map(|(i, s)| (ID_OUTFIT + i, t(s).to_string(), c.outfit & (1 << i) != 0)).collect();
-    outfit.push((ID_SEASONAL, t("Seasonal outfits").into(), c.seasonal));
-    sub(t("Outfit"), outfit);
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    if c.bag > 0 { add(m, ID_FEED, &format!("{} ({})", t("Feed a treat"), c.bag), false); }
-    let mut toys: Vec<(usize, String, bool)> = ["Ball", "Yarn"].iter().enumerate().map(|(i, s)| (ID_TOY + i, t(s).to_string(), toy == Some(i as u8))).collect();
-    if toy.is_some() { toys.push((ID_TOY_AWAY, t("Put toys away").to_string(), false)); }
-    sub(t("Toys"), toys);
-    add(m, ID_POMO, t("Focus timer (25 + 5 min)"), pomo);
-    add(m, ID_LOCK, &format!("{}\tCtrl+Alt+L", t("Click-through lock")), c.locked);
-    add(m, ID_PRIV, &format!("{}\tCtrl+Alt+P", t("Privacy mode")), c.privacy);
-    if brk { add(m, ID_DISMISS, t("Dismiss break reminder"), false); }
-    AppendMenuW(m, MF_SEPARATOR, 0, null());
-    add(m, ID_QUIT, t("Quit Pawpal"), false);
-    let mut p = POINT { x: 0, y: 0 };
-    GetCursorPos(&mut p);
-    SetForegroundWindow(h);
-    let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, 0, h, null());
-    DestroyMenu(m);
-    if id > 0 { cmd(h, id as usize); }
+    let Some((d, info)) = with(|a| (a.dpi, a.info())) else { return };
+    menu::open(h, d, info);
 }
 
 /// One entry point for menu items, hotkeys and settings-window controls.
 pub(crate) unsafe fn cmd(h: HWND, id: usize) {
     let mut picked = 0;
     match id {
-        ID_QUIT => { DestroyWindow(h); return; }
+        ID_QUIT => { menu::close(); DestroyWindow(h); return; }
         ID_SETTINGS => {
             let Some((info, d)) = with(|a| (a.info(), a.dpi)) else { return };
             settings::open(h, d, info);
@@ -416,9 +384,11 @@ pub(crate) unsafe fn cmd(h: HWND, id: usize) {
             ID_COAT..=114 => c.coat = id - ID_COAT,
             ID_BUDDY_COAT..=164 => c.buddy_coat = id - ID_BUDDY_COAT,
             ID_SIZE..=203 => c.size = id - ID_SIZE,
-            ID_SPECIES..=SP_END => c.species = id - ID_SPECIES,
-            ID_BUDDY_SPECIES..=BSP_END => c.buddy_species = id - ID_BUDDY_SPECIES,
+            ID_SPECIES..=SP_END => c.set_species(id - ID_SPECIES),
+            ID_BUDDY_SPECIES..=BSP_END => c.set_buddy_species(id - ID_BUDDY_SPECIES),
             ID_FEED => { a.st.feed(); }
+            // the toy that is out already: put it away
+            ID_TOY..=517 if a.st.toy.map(|t| t.kind as usize) == Some(id - ID_TOY) => a.st.toy = None,
             ID_TOY..=517 => a.st.give_toy((id - ID_TOY) as u8),
             ID_TOY_AWAY => a.st.toy = None,
             ID_SOUND => c.sound ^= true,
@@ -475,7 +445,7 @@ pub(crate) unsafe fn cmd(h: HWND, id: usize) {
         Some(a.info())
     })
     .flatten();
-    if let Some(info) = synced { settings::sync(info); }
+    if let Some(info) = synced { menu::sync(info.clone()); settings::sync(info); }
 }
 
 fn lxy(lp: LPARAM) -> (f32, f32) { ((lp & 0xFFFF) as i16 as f32, ((lp >> 16) & 0xFFFF) as i16 as f32) }
