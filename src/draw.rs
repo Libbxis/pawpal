@@ -25,7 +25,7 @@ pub const AXOLOTL: usize = 11;
 pub const SIAMESE: usize = 12;
 const FROG_COAT: Coat = Coat { base: 0x86C873, accent: 0x5A9E4B, extra: 0, belly: 0xE8F3CF, eye: 0xF2D14B, pat: Pat::Solid };
 /// Animals that always wear their own colours.
-const FIXED: [(usize, Coat); 8] = [
+const FIXED: [(usize, Coat); 9] = [
     (FROG, FROG_COAT),
     (HAMSTER, Coat { base: 0xE9B57E, accent: 0xC98B52, extra: 0, belly: 0xFFF6EA, eye: 0x2A2020, pat: Pat::Solid }),
     (PANDA, Coat { base: 0xFAF8F4, accent: 0x2E2C30, extra: 0, belly: NONE, eye: 0x4A3A30, pat: Pat::Solid }),
@@ -33,6 +33,8 @@ const FIXED: [(usize, Coat); 8] = [
     (REDPANDA, Coat { base: 0xC9622F, accent: 0x3B2520, extra: 0xFFF4E8, belly: 0x3B2520, eye: 0x3A2A22, pat: Pat::Solid }),
     (RAGDOLL, Coat { base: 0xF5EEE3, accent: 0x7A6152, extra: 0, belly: 0xFFFFFF, eye: 0x5DA9E9, pat: Pat::Points }),
     (AXOLOTL, Coat { base: 0xF6B3C6, accent: 0xE45C82, extra: 0, belly: 0xFCE0E8, eye: 0x2A2020, pat: Pat::Solid }),
+    // blue Scottish fold: smoky blue-gray, big copper eyes
+    (FOLD, Coat { base: 0x9AA4B1, accent: 0x7F8996, extra: 0, belly: 0xC3CAD3, eye: 0xF0952E, pat: Pat::Solid }),
     (SIAMESE, Coat { base: 0xF2E4CC, accent: 0x4A362C, extra: 0, belly: NONE, eye: 0x63B0F0, pat: Pat::Points }),
 ];
 /// Cats of any breed share ears, whiskers and markings.
@@ -261,6 +263,7 @@ fn head_path(sp: usize) -> PathBuilder {
         AXOLOTL => return mirrored(58.0, (48.0, 58.0), (72.0, 78.0), (72.0, 100.0), (72.0, 128.0), (40.0, 140.0), 140.0),
         HAMSTER => return mirrored(50.0, (38.0, 50.0), (64.0, 70.0), (66.0, 100.0), (68.0, 128.0), (38.0, 142.0), 142.0),
         PENGUIN => return mirrored(44.0, (40.0, 44.0), (58.0, 66.0), (58.0, 96.0), (58.0, 124.0), (34.0, 138.0), 138.0),
+        FOLD => return mirrored(46.0, (44.0, 46.0), (64.0, 66.0), (64.0, 96.0), (64.0, 126.0), (38.0, 139.0), 139.0),
         _ => {}
     }
     {
@@ -288,7 +291,7 @@ fn head_parts(t: Transform, c: &Coat, sp: usize, f: &Face) -> Vec<Part> {
                 let [a, tp, b] = ear_pts(sp, x);
                 v.extend(part(ear(a, tp, b), et, if sp == REDPANDA { c.base } else { earc }));
             }
-            FOLD => v.extend(part(ear((x(14.0), 58.0), (x(56.0), 66.0), (x(40.0), 38.0)), et, earc)), // folded: the tip points down and out
+            FOLD => v.extend(part(oval(x(36.0), 52.0, 19.0, 12.0), rot(et, s * 22.0, x(36.0), 52.0), earc)), // low, close to the head
             BUNNY => v.extend(part(lobe(x(22.0), 70.0, 4.0, 13.0), rot(et, s * 10.0, x(22.0), 62.0), earc)),
             HAMSTER => v.extend(part(oval(x(46.0), 56.0, 14.0, 13.0), et, c.base)),
             PANDA => v.extend(part(oval(x(47.0), 56.0, 17.0, 16.0), et, c.accent)),
@@ -338,7 +341,14 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
                 fill(pm, et, inner_ear(a, tp, b, 0.7), c.extra, 255);
                 fill(pm, et, inner_ear(a, tp, b, 0.42), c.accent, 255);
             }
-            FOLD => strk(pm, et, qd((x(18.0), 55.0), (x(34.0), 44.0), (x(44.0), 50.0)), 2.2, outline(c), 120), // the fold
+            FOLD => {
+                // the folded flap: tip pointing forward and down, toward the eye
+                let ft = rot(et, s * 22.0, x(36.0), 52.0);
+                let flap = || poly(&[(x(20.0), 48.0), (x(52.0), 48.0), (x(38.0), 64.0)], true);
+                fill(pm, ft, flap(), mix(c.base, c.accent, 0.5), 255);
+                strk(pm, ft, flap(), 3.0, mix(c.base, c.accent, 0.5), 255); // rounds the corners
+                strk(pm, ft, qd((x(18.0), 47.0), (x(36.0), 44.0), (x(54.0), 47.0)), 2.0, outline(c), 120);
+            }
             HAMSTER => fill(pm, et, oval(x(46.0), 57.0, 8.0, 7.5), PINK, 200),
             FOX => {
                 let [a, tp, b] = ear_pts(sp, x);
@@ -410,7 +420,7 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
 
     // eyes
     let ey = match sp { FROG => 68.0, AXOLOTL => 100.0, PENGUIN => 94.0, _ => 96.0 };
-    let er = if matches!(sp, HAMSTER | PENGUIN | AXOLOTL) { 0.72 } else { 1.0 }; // beady eyes
+    let er = match sp { HAMSTER | PENGUIN | AXOLOTL => 0.72, FOLD => 1.15, _ => 1.0 }; // beady eyes, big owl eyes
     let exs = [103.0f32, 147.0];
     let lidc = if c.pat == Pat::Points && sp != FROG { mix(c.base, c.accent, 0.8) } else { c.base };
     for (i, ex) in exs.into_iter().enumerate() {
@@ -443,7 +453,8 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
         strk(pm, t, poly(&[(120.5, 106.0), (129.5, 106.0), (125.0, 111.0)], true), 2.0, col, 255); // rounds the corners
     };
     match sp {
-        CAT | BUNNY | FOLD | RAGDOLL | HAMSTER => nose(pm, 0xE88595),
+        CAT | BUNNY | RAGDOLL | HAMSTER => nose(pm, 0xE88595),
+        FOLD => nose(pm, 0x8C8F9E),
         SIAMESE => nose(pm, 0x6A4A44),
         FOX | REDPANDA => nose(pm, INK),
         PENGUIN => {
@@ -1143,6 +1154,7 @@ pub fn render_icon(cfg: &Cfg, sp: usize, coat: usize, px: u32) -> Pixmap {
         BUNNY => (px as f32 / 150.0, -50.0, 6.0),
         FOX => (px as f32 / 140.0, -55.0, 2.0),
         AXOLOTL => (px as f32 / 172.0, -39.0, -10.0),
+        FOLD => (px as f32 / 136.0, -57.0, -20.0),
         _ => (px as f32 / 128.0, -61.0, -12.0),
     };
     let t = Transform::from_scale(k, k).pre_translate(tx, ty);

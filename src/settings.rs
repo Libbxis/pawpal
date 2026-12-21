@@ -6,7 +6,7 @@ use crate::cfg::*;
 use crate::draw::{arc, coat_for, draw_desk, fill, hue, kb_base, mix, oval, own_coat, poly, render_icon, rr, strk, PATS, PAT_NAMES};
 use crate::state::{St, W, H};
 use crate::i18n::{t, LANGS};
-use crate::sys::{dark_mode, style_frame, wide};
+use crate::sys::{dark_mode, make_hicon, style_frame, wide};
 use std::{
     cell::RefCell,
     mem::{size_of, zeroed},
@@ -62,6 +62,8 @@ struct Win {
     pick: Option<Pick>,
     /// dragging in the picker: 1 the colour square, 2 the hue bar
     drag: u8,
+    /// title bar and taskbar icons, and the pet they show (species, coat)
+    icons: [HICON; 2], icon_of: (usize, usize),
 }
 thread_local! {
     static WIN: RefCell<Option<Win>> = const { RefCell::new(None) };
@@ -152,20 +154,36 @@ pub unsafe fn open(cat: HWND, d: f32, info: Info) {
     let dark = dark_mode();
     WIN.with(|w| *w.borrow_mut() = Some(Win {
         h: null_mut(), cat, d, page: 0, info, dark, hits: vec![], hover: 0, focus: None, fonts, dib: (null_mut(), null_mut(), null_mut(), 0, 0),
-        pick: None, drag: 0,
+        pick: None, drag: 0, icons: [null_mut(); 2], icon_of: (usize::MAX, 0),
     }));
     let h = CreateWindowExW(WS_EX_APPWINDOW, cls.as_ptr(), wide("Pawpal").as_ptr(), style,
         CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, null_mut(), null_mut(), inst, null());
     if h.is_null() { WIN.with(|w| *w.borrow_mut() = None); return; }
-    with(|w| w.h = h);
+    with(|w| { w.h = h; set_icons(w); });
     style_frame(h, dark);
     ShowWindow(h, SW_SHOWNORMAL);
     SetForegroundWindow(h);
 }
 
+/// The pet's head as the window's title bar and taskbar icon; redone when the pet changes.
+fn set_icons(w: &mut Win) {
+    let c = &w.info.cfg;
+    if w.icon_of == (c.species, c.coat) || w.h.is_null() { return; }
+    w.icon_of = (c.species, c.coat);
+    unsafe {
+        for (i, (kind, metric)) in [(ICON_SMALL, SM_CXSMICON), (ICON_BIG, SM_CXICON)].into_iter().enumerate() {
+            let px = ((GetSystemMetrics(metric).max(16) as f32) * w.d).round() as u32;
+            let new = make_hicon(&render_icon(c, c.species, c.coat, px));
+            SendMessageW(w.h, WM_SETICON, kind as usize, new as isize);
+            if !w.icons[i].is_null() { DestroyIcon(w.icons[i]); }
+            w.icons[i] = new;
+        }
+    }
+}
+
 /// Show the current settings (after any change from the menu, a hotkey or here).
 pub fn sync(info: Info) {
-    let h = with(|w| { w.info = info; w.h });
+    let h = with(|w| { w.info = info; set_icons(w); w.h });
     if let Some(h) = h { unsafe { InvalidateRect(h, null(), 0); } }
 }
 /// Once a second while open: only the focus page shows a running clock.
@@ -830,6 +848,7 @@ unsafe extern "system" fn proc_(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRES
         WM_DESTROY => {
             if let Some(w) = WIN.with(|w| w.borrow_mut().take()) {
                 for f in w.fonts { DeleteObject(f); }
+                for i in w.icons { if !i.is_null() { DestroyIcon(i); } }
                 if !w.dib.1.is_null() { DeleteObject(w.dib.1); }
                 if !w.dib.0.is_null() { DeleteDC(w.dib.0); }
             }
@@ -860,7 +879,7 @@ mod tests {
             for (page, dark) in [(0, false), (1, false), (2, false), (3, false), (4, true), (5, true), (0, true), (9, false), (9, true)] {
                 let pick = (page == 9).then(|| { let (h, s, v) = to_hsv(0xE8B07A); Pick { id: ID_COLOR, orig: 0x8A5A2B, h, s, v, hex: None } });
                 let page = page % 9;
-                let mut w = Win { h: null_mut(), cat: null_mut(), d, page, info: info.clone(), dark, hits: vec![], hover: 0, focus: None, fonts, dib: (null_mut(), null_mut(), null_mut(), 0, 0), pick: pick.clone(), drag: 0 };
+                let mut w = Win { h: null_mut(), cat: null_mut(), d, page, info: info.clone(), dark, hits: vec![], hover: 0, focus: None, fonts, dib: (null_mut(), null_mut(), null_mut(), 0, 0), pick: pick.clone(), drag: 0, icons: [null_mut(); 2], icon_of: (0, 0) };
                 paint(&mut w);
                 let (pw, ph) = (w.dib.3 as u32, w.dib.4 as u32);
                 let src = std::slice::from_raw_parts(w.dib.2, (pw * ph * 4) as usize);
