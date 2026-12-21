@@ -69,6 +69,8 @@ fn with<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
 }
 
 const TRAY_MSG: u32 = WM_APP + 1;
+/// Sent by a second copy started while this one runs: show the settings instead.
+const OPEN_MSG: u32 = WM_APP + 2;
 const EX_BASE: u32 = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
 const HSHELL_FLASH: usize = 0x8006;
 static SHELL_MSG: AtomicU32 = AtomicU32::new(u32::MAX);
@@ -344,7 +346,7 @@ unsafe fn add(m: HMENU, id: usize, text: &str, checked: bool) {
 
 unsafe fn menu(h: HWND) {
     // no borrow held while the menu's modal loop runs
-    let Some((c, brk, pomo)) = with(|a| (a.st.cfg.clone(), a.st.brk_show, a.st.pomo.is_some())) else { return };
+    let Some((c, brk, pomo, toy)) = with(|a| (a.st.cfg.clone(), a.st.brk_show, a.st.pomo.is_some(), a.st.toy.map(|t| t.kind))) else { return };
     let m = CreatePopupMenu();
     let sub = |title: &str, items: Vec<(usize, String, bool)>| {
         let s = CreatePopupMenu();
@@ -362,6 +364,9 @@ unsafe fn menu(h: HWND) {
     sub(t("Outfit"), outfit);
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     if c.bag > 0 { add(m, ID_FEED, &format!("{} ({})", t("Feed a treat"), c.bag), false); }
+    let mut toys: Vec<(usize, String, bool)> = ["Ball", "Yarn"].iter().enumerate().map(|(i, s)| (ID_TOY + i, t(s).to_string(), toy == Some(i as u8))).collect();
+    if toy.is_some() { toys.push((ID_TOY_AWAY, t("Put toys away").to_string(), false)); }
+    sub(t("Toys"), toys);
     add(m, ID_POMO, t("Focus timer (25 + 5 min)"), pomo);
     add(m, ID_LOCK, &format!("{}\tCtrl+Alt+L", t("Click-through lock")), c.locked);
     add(m, ID_PRIV, &format!("{}\tCtrl+Alt+P", t("Privacy mode")), c.privacy);
@@ -414,6 +419,8 @@ pub(crate) unsafe fn cmd(h: HWND, id: usize) {
             ID_SPECIES..=SP_END => c.species = id - ID_SPECIES,
             ID_BUDDY_SPECIES..=BSP_END => c.buddy_species = id - ID_BUDDY_SPECIES,
             ID_FEED => { a.st.feed(); }
+            ID_TOY..=517 => a.st.give_toy((id - ID_TOY) as u8),
+            ID_TOY_AWAY => a.st.toy = None,
             ID_SOUND => c.sound ^= true,
             ID_AUTOUPD => c.auto_update ^= true,
             ID_THEME..=366 => c.kb_theme = id - ID_THEME,
@@ -490,6 +497,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_TIMER => { with(|a| a.tick()); 0 }
         WM_LBUTTONDOWN => {
             let (x, y) = lxy(lp);
+            // a click on the toy kicks it
+            if with(|a| { let s = a.scale(); a.st.roam == Roam::Desk && a.st.kick_toy(x / s, y / s) }) == Some(true) {
+                with(|a| a.set_iv(16));
+                return 0;
+            }
             let head = with(|a| {
                 let s = a.scale();
                 a.st.roam == Roam::Desk && a.st.on_head(x / s, y / s)
@@ -592,6 +604,10 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             match wp { 1 => cmd(h, ID_LOCK), 2 => cmd(h, ID_PRIV), _ => {} }
             0
         }
+        OPEN_MSG => { cmd(h, ID_SETTINGS); 0 }
+        // Windows is shutting down or signing out: no WM_DESTROY comes, so save now
+        WM_QUERYENDSESSION => { with(|a| a.save_pos()); 1 }
+        WM_ENDSESSION => { with(|a| a.save_pos()); 0 }
         WM_DESTROY => { with(|a| a.save_pos()); sys::purr(false); PostQuitMessage(0); 0 }
         _ => DefWindowProcW(h, m, wp, lp),
     }
@@ -614,7 +630,13 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
         }
-        if !FindWindowW(cls.as_ptr(), null()).is_null() { return; } // already running
+        let running = FindWindowW(cls.as_ptr(), null());
+        if !running.is_null() {
+            // already running: open its settings rather than start a second copy that would overwrite the config
+            AllowSetForegroundWindow(ASFW_ANY);
+            PostMessageW(running, OPEN_MSG, 0, 0);
+            return;
+        }
         cleanup_update();
         CoInitializeEx(null(), COINIT_APARTMENTTHREADED as _);
         enable_visual_styles();

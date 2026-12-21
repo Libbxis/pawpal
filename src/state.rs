@@ -123,7 +123,14 @@ pub struct St {
     /// mouse held on the head; chin rubbing builds `chin` until a big happy burst
     pub petting: bool, pub pet_since: f32, pub chin: f32, pub chin_burst: f32,
     pub earned_at: f32, pub event: u8,
+    pub toy: Option<Toy>,
 }
+
+/// A toy rolling along the front of the desk. `x` is in scene units, `spin` its turn in radians.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Toy { pub kind: u8, pub x: f32, pub vx: f32, pub spin: f32, pub play_until: f32, pub next_swat: f32, pub swat_at: f32, pub next_play: f32 }
+pub const TOY_R: f32 = 7.0;
+pub const TOY_Y: f32 = 241.0;
 
 pub fn rnd(x: f32) -> f32 { ((x * 12.9898).sin() * 43758.545).fract().abs() }
 
@@ -145,7 +152,7 @@ impl St {
             caps: false, react: (-10.0, 0), copied: -100.0, fire: 0.0, hot_since: -1.0, treat: None,
             yawn_at: -10.0, next_yawn: 30.0, trick: (-10.0, 0), next_trick: 0.0, pen_gone: -100.0,
             pomo: None, pomo_drawn: 0.0, held_up: false, shake_at: -10.0,
-            mood: 0.0, petting: false, pet_since: 0.0, chin: 0.0, chin_burst: -10.0, earned_at: -10.0, event: 0,
+            toy: None, mood: 0.0, petting: false, pet_since: 0.0, chin: 0.0, chin_burst: -10.0, earned_at: -10.0, event: 0,
         }
     }
     pub fn now(&self) -> f32 { self.t0.elapsed().as_secs_f32() }
@@ -161,6 +168,48 @@ impl St {
     pub fn night(&self) -> bool { self.hour < 5 }
     /// Held on the head long enough to purr.
     pub fn purring(&self, n: f32) -> bool { self.petting && n - self.pet_since > 0.5 }
+    /// Put a toy on the desk (or swap it); the pet plays with it straight away.
+    pub fn give_toy(&mut self, kind: u8) {
+        let n = self.now();
+        self.toy = Some(Toy { kind, x: 236.0, vx: -260.0, spin: 0.0, play_until: n + 8.0, next_swat: n + 1.0, swat_at: -10.0, next_play: n + 50.0 });
+        self.active_until = n + 0.5;
+    }
+    /// Where the pet is looking while it plays: the toy's x, if it is playing or the toy is rolling.
+    pub fn toy_focus(&self, n: f32) -> Option<f32> {
+        self.toy.filter(|t| n < t.play_until || t.vx != 0.0).map(|t| t.x)
+    }
+    /// A click at scene (x, y) on the toy kicks it away from the pointer. True if it hit.
+    pub fn kick_toy(&mut self, x: f32, y: f32) -> bool {
+        let n = self.now();
+        let Some(t) = self.toy.as_mut() else { return false };
+        if (x - t.x).abs() > TOY_R + 6.0 || (y - TOY_Y).abs() > TOY_R + 6.0 { return false; }
+        t.vx = if x < t.x { 380.0 } else { -380.0 };
+        t.play_until = t.play_until.max(n + 5.0);
+        self.active_until = n + 0.5;
+        true
+    }
+    fn toy_step(&mut self, n: f32, dt: f32, idle: bool) {
+        let Some(t) = self.toy.as_mut() else { return };
+        let playing = n < t.play_until;
+        if playing && t.vx.abs() < 60.0 && n > t.next_swat {
+            // a swat sends it back toward the middle, a bit at random
+            let dir = if t.x < 125.0 { 1.0 } else { -1.0 };
+            t.vx = dir * (170.0 + rnd(n) * 230.0);
+            t.swat_at = n;
+            t.next_swat = n + 0.8 + rnd(n * 1.7) * 0.9;
+        }
+        t.x += t.vx * dt;
+        let (lo, hi) = (TOY_R + 6.0, W - TOY_R - 6.0);
+        if t.x < lo { t.x = lo; t.vx = t.vx.abs() * 0.6; }
+        if t.x > hi { t.x = hi; t.vx = -t.vx.abs() * 0.6; }
+        t.vx *= (1.0 - dt * 1.8).max(0.0);
+        if t.vx.abs() < 6.0 { t.vx = 0.0; }
+        t.spin += t.vx * dt / TOY_R;
+        if !playing && idle && n > t.next_play {
+            t.play_until = n + 6.0;
+            t.next_play = n + 40.0 + rnd(n * 0.7) * 30.0;
+        }
+    }
     pub fn hungry(&self) -> bool { self.cfg.hunger > 0.7 }
     /// Eat one treat from the bag. False when the bag is empty.
     pub fn feed(&mut self) -> bool {
@@ -342,6 +391,8 @@ impl St {
         let mode = self.mode_at(n);
         let was_desk = self.roam == Roam::Desk;
         let mut redraw = false;
+        let idle_toy = mode == 0 && self.roam == Roam::Desk && n - self.last_key > 20.0;
+        self.toy_step(n, dt, idle_toy);
 
         // pomodoro: 25 min focus, then a 5 min break with the sign up, repeat
         if let Some((focus, left)) = self.pomo_left(n) {
@@ -551,7 +602,7 @@ impl St {
         let anim = n - self.twitch.0 < 0.3 || n - self.flick < 0.6 || n - self.alert < 1.5 || wake < 1.3 || tr != 0 || react != 0
             || n - self.yawn_at < 1.5 || self.treat.is_some() || self.fire > 0.0 || self.pen(n).is_some_and(|p| p > 0.0)
             || n - self.shake_at < 1.0 || self.held_up || self.petting || n - self.chin_burst < 1.2 || n - self.earned_at < 1.6
-            || (self.event == EV_NEWYEAR && (n % 12.0) < 2.6) || (self.hungry() && n % 10.0 < 3.3) || (self.cfg.kb_theme == THEME_RGB && n < self.active_until + 2.0);
+            || (self.event == EV_NEWYEAR && (n % 12.0) < 2.6) || self.toy.is_some_and(|t| t.vx != 0.0 || n < t.play_until || n - t.swat_at < 0.4) || (self.hungry() && n % 10.0 < 3.3) || (self.cfg.kb_theme == THEME_RGB && n < self.active_until + 2.0);
         let fast_desk = n < self.active_until || moving || self.pat.is_some() || anim || (mode < 2 && self.blink_at - n < 0.3);
         let dance = self.dancing(n);
         // while away, the desk redraws only for input (keys, mouse) or on the frame the pet leaves
@@ -563,7 +614,7 @@ impl St {
             let wag = self.cfg.species == DOG && n < self.active_until;
             self.tail += dt.min(0.05) * if mode == 2 { 0.6 } else if wag { 9.0 } else { 2.4 };
         }
-        if self.stats_dirty && n - self.last_save > 60.0 {
+        if self.stats_dirty && n - self.last_save > 10.0 {
             self.cfg.save();
             self.stats_dirty = false;
             self.last_save = n;
@@ -659,6 +710,18 @@ mod tests {
         assert!(s.pat.is_some() && s.purring(s.now())); // held: does not run out
         for _ in 0..40 { s.rub(125.0, 128.0, 4.0); }
         assert!(s.now() - s.chin_burst < 1.0);
+    }
+    #[test]
+    fn toy_rolls_and_stops() {
+        let mut s = St::new(Cfg::default());
+        s.give_toy(0);
+        let t0 = s.toy.unwrap();
+        s.toy.as_mut().unwrap().play_until = -1.0; // not playing: it should roll out and come to rest
+        for _ in 0..400 { s.toy_step(s.now(), 0.02, false); }
+        let t = s.toy.unwrap();
+        assert!(t.x < t0.x && t.vx == 0.0 && t.x >= TOY_R);
+        assert!(s.kick_toy(t.x + 3.0, TOY_Y) && s.toy.unwrap().vx < 0.0);
+        assert!(!s.kick_toy(t.x + 60.0, TOY_Y));
     }
     #[test]
     fn pomodoro_cycles() {

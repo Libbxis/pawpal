@@ -92,6 +92,8 @@ pub const ID_FEATHER: usize = 512;
 pub const ID_TRICKS: usize = 513;
 pub const ID_SOUND: usize = 514;
 pub const ID_AUTOUPD: usize = 515;
+pub const ID_TOY: usize = 516; // +0 ball, +1 yarn
+pub const ID_TOY_AWAY: usize = 518;
 pub const ID_DISMISS: usize = 600;
 pub const ID_SETTINGS: usize = 601;
 pub const ID_UPDATE: usize = 602;
@@ -243,7 +245,9 @@ impl Cfg {
         s += &format!("bag={}\nhunger={:.3}\nsound={}\nauto_update={}\n", self.bag, self.hunger, b(self.sound), b(self.auto_update));
         s += &format!("buddy_species={}\nkb_theme={}\nweather={}\nperch={}\nfeather={}\ntricks={}\ntreats={}\n",
             self.buddy_species, self.kb_theme, b(self.weather), b(self.perch), b(self.feather), b(self.tricks), self.treats);
-        let _ = std::fs::write(p.join("config.txt"), s);
+        // write a temp file, then swap it in: a crash or force close mid-write never leaves a half file
+        let tmp = p.join("config.tmp");
+        if std::fs::write(&tmp, s).is_ok() { let _ = std::fs::rename(&tmp, p.join("config.txt")); }
     }
 }
 

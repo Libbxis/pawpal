@@ -34,7 +34,7 @@ const FIXED: [(usize, Coat); 9] = [
     (RAGDOLL, Coat { base: 0xF5EEE3, accent: 0x7A6152, extra: 0, belly: 0xFFFFFF, eye: 0x5DA9E9, pat: Pat::Points }),
     (AXOLOTL, Coat { base: 0xF6B3C6, accent: 0xE45C82, extra: 0, belly: 0xFCE0E8, eye: 0x2A2020, pat: Pat::Solid }),
     // blue Scottish fold: smoky blue-gray, big copper eyes
-    (FOLD, Coat { base: 0x9AA4B1, accent: 0x7F8996, extra: 0, belly: 0xC3CAD3, eye: 0xF0952E, pat: Pat::Solid }),
+    (FOLD, Coat { base: 0x5B606A, accent: 0x4A4F58, extra: 0, belly: 0x868B94, eye: 0xE9791C, pat: Pat::Solid }),
     (SIAMESE, Coat { base: 0xF2E4CC, accent: 0x4A362C, extra: 0, belly: NONE, eye: 0x63B0F0, pat: Pat::Points }),
 ];
 /// Cats of any breed share ears, whiskers and markings.
@@ -454,7 +454,7 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
     };
     match sp {
         CAT | BUNNY | RAGDOLL | HAMSTER => nose(pm, 0xE88595),
-        FOLD => nose(pm, 0x8C8F9E),
+        FOLD => nose(pm, 0x33363C),
         SIAMESE => nose(pm, 0x6A4A44),
         FOX | REDPANDA => nose(pm, INK),
         PENGUIN => {
@@ -495,10 +495,11 @@ fn draw_face(pm: &mut Pixmap, t: Transform, c: &Coat, sp: usize, f: &Face, outfi
         }
     }
     if catlike(sp) || matches!(sp, FOX | BUNNY | HAMSTER | REDPANDA) {
+        let (wc, wa) = if sp == FOLD { (0xF2F2F2, 190) } else { (ink, 110) }; // pale whiskers show on dark fur
         for s in [-1.0f32, 1.0] {
             let x = |v: f32| 125.0 + s * v;
-            strk(pm, t, poly(&[(x(30.0), 110.0), (x(62.0), 105.0)], false), 1.0, ink, 110);
-            strk(pm, t, poly(&[(x(30.0), 114.0), (x(63.0), 116.0)], false), 1.0, ink, 110);
+            strk(pm, t, poly(&[(x(30.0), 110.0), (x(62.0), 105.0)], false), 1.0, wc, wa);
+            strk(pm, t, poly(&[(x(30.0), 114.0), (x(63.0), 116.0)], false), 1.0, wc, wa);
         }
     }
     let (bx, by) = match sp { FROG => (44.0, 104.0), AXOLOTL => (46.0, 116.0), _ => (35.0, 116.0) };
@@ -725,6 +726,7 @@ fn face_now(s: &St, n: f32, sc: f32) -> (Face, f32, f32) {
     let (look, dil) = if tr == TAIL { ((3.4, 1.8), 0.7) }
         else if tr == KNOCK { ((3.0, 3.0), 0.8) }
         else if mode == 1 { ((0.0, 1.0), 0.2) }
+        else if let Some(tx) = s.toy_focus(n) { ((((tx - 125.0) / 30.0).clamp(-3.4, 3.4), 3.0), 0.85) }
         else { look_at(s, s.win, 125.0, 96.0, sc) };
     let tw = n - s.twitch.0;
     let twr = if tw < 0.3 { (tw / 0.3 * PI).sin() * 16.0 } else { 0.0 };
@@ -749,6 +751,7 @@ fn face_now(s: &St, n: f32, sc: f32) -> (Face, f32, f32) {
     if eating { hy += 6.0; }
     if purr { ang += (n * 52.0).sin() * 0.6; } // purring makes the head buzz a little
     if chin { ang -= 7.0; hy -= 3.0; }
+    if let Some(tx) = s.toy_focus(n) { ang += ((tx - 125.0) / 125.0 * 7.0).clamp(-7.0, 7.0); }
     if dance { ang += (n * 3.75).sin() * 2.0; hy -= (n * 7.5).sin().abs() * 3.0 * s.music.min(0.5) * 2.0; }
     if n - s.alert < 1.5 { hy -= 4.0; }
     (Face { eyes, look, dil, blush, ear, mouth, lid, wink: react == WINK, shock: surprised, brow: grumpy }, ang, hy)
@@ -954,8 +957,35 @@ pub fn draw_desk(s: &St, pm: &mut Pixmap, sc: f32, kb: &(Pixmap, i32, i32)) {
             }
         }
     }
+    if let Some(ty) = s.toy { draw_toy(pm, t, &ty, n); }
     if cfg.buddy { draw_friend(s, pm, t, sc, n, mode); }
     draw_event(pm, t, s.event, n);
+}
+
+/// The toy in front of the desk: a striped ball or a ball of yarn with a loose thread.
+fn draw_toy(pm: &mut Pixmap, t: Transform, ty: &Toy, n: f32) {
+    let (x, y, r) = (ty.x, TOY_Y, TOY_R);
+    fill(pm, t, oval(x, y + r - 0.5, r + 2.0, 2.0), 0x000000, 40);
+    let rt = t.pre_concat(Transform::from_rotate_at(ty.spin.to_degrees(), x, y));
+    if ty.kind == 0 {
+        shape(pm, rt, oval(x, y, r, r), 0xE4572E, 0x8E2A12);
+        strk(pm, rt, qd((x - r + 1.0, y - 2.0), (x, y + 3.0), (x + r - 1.0, y - 2.0)), 2.4, 0xFFFFFF, 255);
+        fill(pm, rt, oval(x + 2.5, y - 3.5, 1.6, 1.6), 0xFFD23F, 255);
+    } else {
+        let (c, d) = (0xC77DFF, 0x8A4FBF);
+        strk(pm, t, qd((x - r * 0.6, y + r * 0.4), (x - r - 8.0 - ty.vx.signum() * 4.0, y + r), (x - r - 14.0, y + r - 1.0)), 1.4, d, 220); // loose thread
+        shape(pm, rt, oval(x, y, r, r), c, d);
+        for k in [-3.0, 0.0, 3.0] { strk(pm, rt, qd((x - r + 1.5, y + k), (x, y + k - 3.0), (x + r - 1.5, y + k)), 1.0, d, 200); }
+        strk(pm, rt, qd((x - 2.0, y - r + 1.5), (x + 3.0, y), (x - 2.0, y + r - 1.5)), 1.0, d, 200);
+    }
+    let sw = n - ty.swat_at;
+    if sw < 0.35 {
+        // swat marks on the side the paw came from
+        let side = if ty.vx > 0.0 { -1.0 } else { 1.0 };
+        for k in [-5.0f32, 0.0, 5.0] {
+            strk(pm, t, poly(&[(x + side * (r + 3.0), y + k), (x + side * (r + 9.0), y + k * 1.3)], false), 1.6, 0x6C5CE7, fade(1.0 - sw / 0.35));
+        }
+    }
 }
 
 /// Holiday decorations: fireworks at New Year, a lantern in Ramadan, sweets at Eid, a flag on national days.
@@ -1239,10 +1269,10 @@ mod tests {
                 PENGUIN => s.cfg.hunger = 0.9,
                 REDPANDA => s.mood = -0.8,
                 AXOLOTL => s.event = EV_NEWYEAR,
-                FOLD => s.event = EV_RAMADAN,
                 RAGDOLL => { s.event = EV_NATIONAL; s.chin_burst = s.now() - 0.4; }
                 SIAMESE => { s.event = EV_EID; s.earned_at = s.now() - 0.5; }
                 HAMSTER => s.treat = Some((s.now() - 2.4, 0)),
+                FOLD => { s.event = EV_RAMADAN; s.give_toy(1); s.toy.as_mut().unwrap().x = 170.0; s.toy.as_mut().unwrap().swat_at = s.now() - 0.1; }
                 _ => {}
             }
             save(name, &frame(&s, 2.0));
