@@ -111,9 +111,12 @@ fn build<'a>(info: &Info, hover: usize, d: f32, p: Pal, fonts: &'a [HFONT; 5], d
     y += 22.0;
     let mut chips: Vec<(String, bool, usize)> = OUTFITS.iter().enumerate().map(|(i, s)| (t(s).to_string(), c.outfit & (1 << i) != 0, ID_OUTFIT + i)).collect();
     chips.push((t("Seasonal").to_string(), c.seasonal, ID_SEASONAL));
-    let (cw, ch) = ((inner - 18.0) / 4.0, 28.0);
-    for (k, (s, sel, id)) in chips.iter().enumerate() {
-        let (x, yy) = (PAD + (k % 4) as f32 * (cw + 6.0), y + (k / 4) as f32 * (ch + 6.0));
+    // each chip as wide as its words, wrapping to a new row when full
+    let ch = 28.0;
+    let (mut x, mut yy) = (PAD, y);
+    for (s, sel, id) in chips.iter() {
+        let cw = u.tw(s, 1) + 22.0;
+        if x + cw > PAD + inner { x = PAD; yy += ch + 6.0; }
         let hov = u.hit(x, yy, cw, ch, *id);
         if *sel {
             u.rect(x, yy, cw, ch, 14.0, p.acc);
@@ -121,9 +124,10 @@ fn build<'a>(info: &Info, hover: usize, d: f32, p: Pal, fonts: &'a [HFONT; 5], d
             u.rect(x, yy, cw, ch, 14.0, if hov { p.hover } else { p.card });
             strk(&mut u.pm, u.t, rr(x + 0.5, yy + 0.5, cw - 1.0, ch - 1.0, 14.0), 1.0, if hov { mix(p.line, p.acc, 0.5) } else { p.line }, 255);
         }
-        u.text(x + 4.0, yy, cw - 8.0, ch, s, if *sel { p.acc_text } else { p.text }, 1, CENTER);
+        u.text(x, yy, cw, ch, s, if *sel { p.acc_text } else { p.text }, 1, CENTER);
+        x += cw + 6.0;
     }
-    y += 2.0 * (ch + 6.0) + 6.0;
+    y = yy + ch + 12.0;
     u.rect(PAD, y, inner, 1.0, 0.0, p.line);
     y += 6.0;
 
